@@ -8,6 +8,9 @@
 
 The ID token comes straight from Google's token endpoint over TLS, so its claims are checked but its signature
 isn't (Google's OpenID Connect docs allow this). No Google library: httpx and PyJWT are already dependencies.
+
+Guest mode: the state cookie also carries the guest the browser was using at the start (the refresh cookie is SameSite=Strict,
+so it isn't sent on the return from Google), and the callback moves that guest into the account.
 """
 
 from __future__ import annotations
@@ -53,8 +56,8 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def start(client_id: str, redirect_uri: str, secret: str) -> tuple[str, str]:
-    """(Google's sign-in URL, the signed value for the state cookie)."""
+def start(client_id: str, redirect_uri: str, secret: str, guest: str | None = None) -> tuple[str, str]:
+    """(Google's sign-in URL, the signed value for the state cookie). guest: the guest account to move into the account."""
     state, nonce, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(24), secrets.token_urlsafe(48)
     challenge = _b64(hashlib.sha256(verifier.encode()).digest())
     url = AUTHORIZE_URL + "?" + urlencode({
@@ -64,12 +67,12 @@ def start(client_id: str, redirect_uri: str, secret: str) -> tuple[str, str]:
     })
     now = int(time.time())
     cookie = jwt.encode({"s": state, "n": nonce, "v": verifier, "iat": now, "exp": now + STATE_SECONDS,
-                         "aud": _STATE_AUDIENCE}, secret, algorithm="HS256")
+                         "aud": _STATE_AUDIENCE, **({"g": guest} if guest else {})}, secret, algorithm="HS256")
     return url, cookie
 
 
-def read_state(cookie: str, state: str, secret: str) -> tuple[str, str]:
-    """(nonce, PKCE verifier) if the cookie is ours, unexpired and matches the state Google sent back."""
+def read_state(cookie: str, state: str, secret: str) -> tuple[str, str, str | None]:
+    """(nonce, PKCE verifier, guest id or None) if the cookie is ours, unexpired and matches the state Google sent back."""
     if not cookie or not state:
         raise GoogleError("state", "missing state")
     try:
@@ -78,7 +81,8 @@ def read_state(cookie: str, state: str, secret: str) -> tuple[str, str]:
         raise GoogleError("state", f"bad state cookie: {e}") from None
     if not secrets.compare_digest(str(data.get("s", "")), state):
         raise GoogleError("state", "state mismatch")
-    return str(data["n"]), str(data["v"])
+    guest = data.get("g")
+    return str(data["n"]), str(data["v"]), guest if isinstance(guest, str) and guest else None
 
 
 def exchange_code(code: str, verifier: str, client_id: str, client_secret: str, redirect_uri: str) -> str:

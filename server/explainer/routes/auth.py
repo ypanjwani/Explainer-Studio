@@ -1,5 +1,7 @@
 """Accounts: Google sign-in, password sign-in, refresh, sign out, change password, delete account.
 
+  GET    /api/auth/options                                      -> {guest, guestExplainers}: is guest mode on
+  POST   /api/auth/guest                                        -> session for a new guest (guest mode, GUEST_MODE=1)
   GET    /api/auth/google/start                                 -> 302 to Google (state cookie set)
   GET    /api/auth/google/callback  ?code&state                 -> 302 to / with the refresh cookie, or /?auth_error=<code>
   POST   /api/auth/register    {email, password}                -> session  } off (403 password_off) unless
@@ -18,6 +20,11 @@ Sign-in is Google only (v1, Nov 5 2026), and Google has verified the email: that
 addresses, email squatting and (with register off) the "email_taken" enumeration of audit F34. A Google sign-in
 with the email of an existing password account opens that account, so early testers keep their history. The
 password routes stay in the code, switched off; tests turn them on to make accounts quickly.
+
+Guest mode (.claude/guest-mode-plan.md, GUEST_MODE=1): POST /api/auth/guest makes an account with no email and the same
+session as any other, so everything behind require_auth works for it; quota.py keeps it to GUEST_EXPLAINERS in all. A
+Google sign-in from a browser holding a guest session moves the guest into the account: a new Google account takes over
+the guest row, an existing one gets the guest's records and usage (so its explainers count toward today's allowance).
 """
 
 from __future__ import annotations
@@ -31,8 +38,8 @@ from limits import parse as parse_limit
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from .. import google_auth, quota
-from ..db import RefreshToken, User, new_id, now_ms
+from .. import google_auth, guests, quota
+from ..db import RefreshToken, UsageEvent, User, new_id, now_ms
 from ..middleware import ApiError, client_ip, client_network, ctx, error_response, json_body, json_response, rate_limit, require_auth
 from ..schemas import ChangePassword, DeleteAccount, Empty, Login, Register, validate
 from ..security import create_access_token, hash_password, hash_token, new_refresh_token, verify_password
@@ -53,19 +60,25 @@ LOGIN_FAIL_LIMIT = parse_limit("10/15minutes")  # per (email, network)
 LOGIN_FAIL_EMAIL_LIMIT = parse_limit("100/hour")  # per email, any network
 REFRESH_LIMIT = parse_limit("60/minute")  # per IP
 ACCOUNT_LIMIT = parse_limit("10/hour")  # password changes and deletions, per user
+GUEST_LIMIT = parse_limit("10/hour")  # new guests, per IP (and GUEST_NETWORK_DAILY per network)
 
 
 def public_user(u: User) -> dict:
-    return {"id": u.id, "email": u.email, "plan": u.plan, "createdAt": u.created_at}
+    return {"id": u.id, "email": u.email, "guest": bool(u.is_guest), "plan": u.plan, "createdAt": u.created_at}
 
 
-def _add_refresh(s, user_id: str, family: str | None = None, token_id: str | None = None) -> str:
+def _refresh_days(guest: bool) -> int:
+    """How long a session lasts from its last use: a guest's is short (GUEST_REFRESH_DAYS), so guests.prune can clear it."""
+    st = ctx().settings
+    return st.guest_refresh_days if guest else st.refresh_days
+
+
+def _add_refresh(s, user_id: str, family: str | None = None, token_id: str | None = None, guest: bool = False) -> str:
     """Add a new refresh token row in session s; returns the raw token for the cookie."""
-    c = ctx()
     raw = new_refresh_token()
     now = now_ms()
     s.add(RefreshToken(id=token_id or new_id(), user_id=user_id, token_hash=hash_token(raw), family_id=family or new_id(), created_at=now,
-                       expires_at=now + c.settings.refresh_days * 86_400_000,
+                       expires_at=now + _refresh_days(guest) * 86_400_000,
                        user_agent=request.headers.get("User-Agent", "")[:200], ip=client_ip()[:64]))
     return raw
 
@@ -73,7 +86,7 @@ def _add_refresh(s, user_id: str, family: str | None = None, token_id: str | Non
 def _issue(user: User, family: str | None = None) -> Response:
     """A session response: a fresh access token, and a new refresh token in the cookie."""
     with ctx().db.session() as s:
-        raw = _add_refresh(s, user.id, family)
+        raw = _add_refresh(s, user.id, family, guest=bool(user.is_guest))
     return _session_response(user, raw)
 
 
@@ -83,15 +96,15 @@ def _session_response(user: User, raw: str) -> Response:
     token, exp = create_access_token(user.id, user.token_version, c.settings.jwt_secret, c.settings.access_minutes)
     res = json_response({"accessToken": token, "expiresAt": exp, "user": public_user(user),
                          "allowance": quota.allowance(c.settings, c.db, user.id)})
-    return _set_refresh_cookie(res, raw)
+    return _set_refresh_cookie(res, raw, guest=bool(user.is_guest))
 
 
 def _secure() -> bool:
     return ctx().settings.production or request.is_secure
 
 
-def _set_refresh_cookie(res: Response, raw: str) -> Response:
-    res.set_cookie(COOKIE, raw, max_age=ctx().settings.refresh_days * 86400, path=COOKIE_PATH, httponly=True,
+def _set_refresh_cookie(res: Response, raw: str, guest: bool = False) -> Response:
+    res.set_cookie(COOKIE, raw, max_age=_refresh_days(guest) * 86400, path=COOKIE_PATH, httponly=True,
                    secure=_secure(), samesite="Strict")
     return res
 
@@ -135,6 +148,61 @@ def _count_network_signup(net: str) -> None:
     limit = _network_signup_limit()
     if limit is not None:
         ctx().limiter.hit(limit, "register-net", net)
+
+
+@bp.get("/options")
+def options() -> Response:
+    """What the signed-out app page offers: the composer as a guest (guest mode), or only Continue with Google."""
+    st = ctx().settings
+    return json_response({"guest": st.guest_mode, "guestExplainers": st.guest_explainers})
+
+
+def _network_guest_limit():
+    n = ctx().settings.guest_network_daily
+    return parse_limit(f"{n}/day") if n > 0 else None
+
+
+@bp.post("/guest")
+def guest() -> Response:
+    """A new guest: an account with no email (quota.py keeps it to GUEST_EXPLAINERS in all). Made on the reader's first
+    send, not on page load. New guests per network are capped (clearing cookies makes a new guest); past the cap the app
+    offers Continue with Google."""
+    c = ctx()
+    if not c.settings.guest_mode:
+        raise ApiError(403, "Continue with Google to make explainers.", "guest_off")
+    validate(Empty, json_body() if request.get_data() else {})
+    rate_limit(GUEST_LIMIT, "guest", client_ip(), "Too many guests from this network. Continue with Google to keep going.")
+    net = client_network()
+    limit = _network_guest_limit()
+    if limit is not None and not c.limiter.test(limit, "guest-net", net):
+        raise ApiError(429, "Guest explainers from your network are used up today. Continue with Google to keep going: it's free.",
+                       "guest_limit")
+    with c.db.session() as s:
+        user = User(email=None, is_guest=True, created_at=now_ms(), last_login_at=now_ms(), signup_net=net)
+        s.add(user)
+        s.flush()
+        guests.log_new(s, user)
+        s.expunge(user)
+    if limit is not None:
+        c.limiter.hit(limit, "guest-net", net)
+    log.info("new guest %s", user.id)
+    guests.maybe_prune(c.db)  # now and then: guests that can never be reached again
+    res = _issue(user)
+    res.status_code = 201
+    return res
+
+
+def _guest_of_cookie() -> str | None:
+    """The guest this browser is using (its refresh cookie), if any: carried through Google sign-in to be merged."""
+    raw = request.cookies.get(COOKIE, "")
+    if not raw:
+        return None
+    with ctx().db.session() as s:
+        row = s.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
+        if row is None or row.revoked_at is not None or row.expires_at <= now_ms():
+            return None
+        user = s.get(User, row.user_id)
+        return user.id if user is not None and user.is_guest and user.is_active else None
 
 
 @bp.post("/register")
@@ -194,7 +262,8 @@ def google_start() -> Response:
         return _google_fail("unavailable")
     if not c.limiter.hit(GOOGLE_LIMIT, "google", client_ip()):
         return _google_fail("rate_limited")
-    url, cookie = google_auth.start(c.settings.google_client_id, _redirect_uri(), c.settings.jwt_secret)
+    # The refresh cookie is SameSite=Strict, so the callback (a redirect from Google) won't see it: the guest goes in the state.
+    url, cookie = google_auth.start(c.settings.google_client_id, _redirect_uri(), c.settings.jwt_secret, _guest_of_cookie())
     res = redirect(url, 302)
     res.set_cookie(google_auth.STATE_COOKIE, cookie, max_age=google_auth.STATE_SECONDS, path=google_auth.STATE_COOKIE_PATH,
                    httponly=True, secure=_secure(), samesite="Lax")
@@ -212,7 +281,7 @@ def google_callback() -> Response:
     if request.args.get("error"):  # e.g. access_denied: the reader pressed Cancel on Google's page
         return _google_fail("cancelled")
     try:
-        nonce, verifier = google_auth.read_state(request.cookies.get(google_auth.STATE_COOKIE, ""),
+        nonce, verifier, guest_id = google_auth.read_state(request.cookies.get(google_auth.STATE_COOKIE, ""),
                                                  request.args.get("state", ""), c.settings.jwt_secret)
         code = request.args.get("code", "")
         if not code:
@@ -224,7 +293,7 @@ def google_callback() -> Response:
         log.warning("Google sign-in failed (%s): %s", e.code, e)
         return _google_fail(e.code)
     try:
-        user = _google_user(who)
+        user = _google_user(who, guest_id)
     except ApiError as e:
         if e.status == 429:
             return _google_fail("network_limit")
@@ -237,9 +306,10 @@ def google_callback() -> Response:
     return _set_refresh_cookie(_drop_state(redirect("/", 302)), raw)
 
 
-def _google_user(who: google_auth.Identity) -> User | None:
+def _google_user(who: google_auth.Identity, guest_id: str | None = None) -> User | None:
     """The account for a Google identity: by Google id, else by email (linking a password account: Google has
-    verified the address), else a new account (within the per-network sign-up cap). None = can't sign in."""
+    verified the address), else a new account (within the per-network sign-up cap). None = can't sign in.
+    guest_id: the guest this browser was using; it moves into the account (or becomes the new account)."""
     c = ctx()
     net = client_network()
     with c.db.session() as s:
@@ -260,10 +330,37 @@ def _google_user(who: google_auth.Identity) -> User | None:
             user.last_login_at = now_ms()
             _backfill_net(s, user)
             s.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.expires_at < now_ms()))
+            g_user = guests.live(s, guest_id)
+            if g_user is not None and g_user.id != user.id:
+                guests.merge(s, g_user, user, quota.email_key(c.settings, user.email) if user.email else None)
             s.flush()
             s.expunge(user)
             return user
     _check_network_signups(net)
+    try:
+        with c.db.session() as s:
+            g_user = guests.live(s, guest_id)
+            if g_user is not None:
+                # A new account: the guest becomes it, so its records and usage stay where they are.
+                guests.log_end(s, g_user, "account_new", g_user.id)
+                g_user.email, g_user.google_sub, g_user.email_verified_at = who.email, who.sub, now_ms()
+                g_user.last_login_at = g_user.guest_merged_at = now_ms()
+                g_user.is_guest = False
+                # The guest's sessions end here: its refresh tokens and access tokens would otherwise open the account.
+                # The callback gives this browser a new session.
+                g_user.token_version = g_user.token_version + 1
+                s.execute(update(RefreshToken).where(RefreshToken.user_id == g_user.id, RefreshToken.revoked_at.is_(None))
+                          .values(revoked_at=now_ms()))
+                s.execute(update(UsageEvent).where(UsageEvent.user_id == g_user.id).values(
+                    email_key=quota.email_key(c.settings, who.email)))
+                s.flush()
+                s.expunge(g_user)
+    except IntegrityError:  # the same Google account signing in twice at once: the usual path below finds it
+        g_user = None
+    if g_user is not None:
+        _count_network_signup(net)
+        log.info("guest %s became an account (Google)", g_user.id)
+        return g_user
     try:
         with c.db.session() as s:
             user = User(email=who.email, password_hash=None, google_sub=who.sub, email_verified_at=now_ms(),
@@ -355,7 +452,7 @@ def refresh() -> Response:
                     _no_session()
         if row.replaced_by != successor:
             _grace_reuse(s, row)
-        new_raw = _add_refresh(s, user.id, row.family_id, successor)
+        new_raw = _add_refresh(s, user.id, row.family_id, successor, guest=bool(user.is_guest))
     return _session_response(user, new_raw)
 
 
@@ -442,14 +539,18 @@ def delete_account() -> Response:
     rate_limit(ACCOUNT_LIMIT, "account", g.user.id, "Too many account changes. Please try again later.")
     body = validate(DeleteAccount, json_body())
     # Confirmed by typing the account's email (everyone signs in with Google now); a password account's
-    # password also works.
-    if body.email is not None:
+    # password also works. A guest has no email: "Delete guest explainers and end session" needs no confirmation.
+    if g.user.is_guest:
+        pass
+    elif body.email is not None:
         if body.email != g.user.email:
             raise ApiError(403, "That isn't this account's email.", "bad_credentials", {"email": "Type this account's email."})
     elif body.password is None or not verify_password(body.password, g.user.password_hash):
         raise ApiError(403, "Type this account's email to confirm.", "bad_credentials", {"email": "Type this account's email."})
     with ctx().db.session() as s:
         user = s.get(User, g.user.id)
+        if user and user.is_guest:
+            guests.log_end(s, user, "cleared")
         if user:
             # History and sessions go with it (ON DELETE CASCADE). Usage rows stay, with user_id
             # set to NULL, so the spend still counts toward the global daily cap (audit F01).

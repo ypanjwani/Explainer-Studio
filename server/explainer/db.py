@@ -14,6 +14,8 @@ Tables:
   page_versions   every version of a page (versions.py): the whole page gzip-compressed, its parent and a short log
   page_lines      one per page line (a page and its revisions): the next version number, never reused
   section_notes   each section's part of a main file (modes/followup/main_file.py), per user, keyed by its content
+  guest_log       one row per guest (guests.py): when it was made, how it ended and how many explainers it made; kept
+                  after the guest is deleted or merged, for the guest-mode numbers (server/scripts/guest_metrics.py)
 
 Schema changes go through Alembic (server/migrations); tests build the tables with create_all.
 """
@@ -25,7 +27,7 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, create_engine, event
+from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, create_engine, event, false
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -46,7 +48,8 @@ class Base(DeclarativeBase):
 class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)  # normalized: trimmed, lower-case
+    # Normalized: trimmed, lower-case. None only for a guest (guest mode, migration 0013) until it signs in with Google.
+    email: Mapped[str | None] = mapped_column(String(254), unique=True, index=True, nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(100), nullable=True)  # None: a Google-only account
     # Google's stable account id ("sub"); the email can change on Google's side, this never does.
     google_sub: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
@@ -58,6 +61,10 @@ class User(Base):
     last_login_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # The network the account was made from (middleware.network_of); usage is capped per network (audit F04).
     signup_net: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Guest mode (.claude/guest-mode-plan.md): a guest is an account with no email, made by POST /api/auth/guest, with
+    # GUEST_EXPLAINERS explainers in all. guest_merged_at: when a guest signed in with Google and became (or moved into) this account.
+    is_guest: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    guest_merged_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class RefreshToken(Base):
@@ -123,6 +130,9 @@ class UsageEvent(Base):
     # A keyed hash of the user's email (quota.email_key), so deleting the account and registering the same
     # address again doesn't reset the daily allowance (audit F25). Not reversible without the server secret.
     email_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Spent by a guest (guest mode, migration 0015). Set once when the row is written and never changed, so the spend of
+    # all guests today (GUEST_GLOBAL_DAILY_USD) still counts after a guest is deleted, pruned or signs in.
+    guest: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class UserPreference(Base):
@@ -232,6 +242,20 @@ class SectionNote(Base):
     note: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
     used_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
+
+
+class GuestLog(Base):
+    """Guest mode (guests.py): one row per guest, with no foreign keys, so it outlives the guest (merged into an account,
+    cleared or pruned). outcome: None while live, else account_new | account_existing | cleared | pruned."""
+    __tablename__ = "guest_log"
+    __table_args__ = (Index("ix_guest_log_created", "created_at"),)
+    guest_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
+    net: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ended_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    account_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    explainers: Mapped[int | None] = mapped_column(Integer, nullable=True)  # its explainers, counted when it ended
 
 
 class Database:

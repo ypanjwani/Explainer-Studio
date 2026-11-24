@@ -49,17 +49,26 @@ function segmented<T extends string>(o: {
   showLabel?: boolean;
   onChange?: () => void;
   options: readonly (readonly [T, string, string])[];
+  /** Choices shown but not available (greyed, with lockedTitle); a remembered locked choice reads as the fallback,
+   * without overwriting it, so it comes back once unlocked. */
+  locked?: readonly T[];
+  lockedTitle?: string;
 }) {
   const store = stored(o.key, o.options.map((x) => x[0]), o.fallback);
+  const isLocked = (v: T) => !!o.locked?.includes(v);
   let chosen = store.load();
+  const current = () => (isLocked(chosen) ? o.fallback : chosen);
   const btns = o.options.map(([v, label, title]) =>
-    h("button.cmp-mode-btn", { type: "button", title, onclick: () => { chosen = v; store.save(v); draw(); o.onChange?.(); } }, label));
+    h("button.cmp-mode-btn", {
+      type: "button", title: isLocked(v) ? (o.lockedTitle ?? title) : title, "aria-disabled": isLocked(v) ? "true" : undefined,
+      onclick: () => { if (isLocked(v)) return; chosen = v; store.save(v); draw(); o.onChange?.(); },
+    }, label));
   const el = h("div.cmp-mode", { role: "group", "aria-label": o.label }, o.showLabel ? h("span.cmp-mode-label", { "aria-hidden": "true" }, o.label) : null, ...btns);
   function draw() {
-    btns.forEach((b, i) => b.setAttribute("aria-pressed", String(o.options[i][0] === chosen)));
+    btns.forEach((b, i) => b.setAttribute("aria-pressed", String(o.options[i][0] === current())));
   }
   draw();
-  return { el, value: () => chosen };
+  return { el, value: current };
 }
 
 /** A dropdown menu ("Interactive ▾"), remembered per browser. Each option shows its name and a one-line description.
@@ -131,7 +140,8 @@ function dropdown<T extends string>(o: {
   return { el, value: () => chosen };
 }
 
-export function createComposer(opts: { placeholder: string; autofocus?: boolean; onSubmit(s: ComposerSubmit): void }): HTMLElement {
+/** guest: guest mode (a guest, or signed out with guest mode on): Effort High is locked (the server runs it as Medium anyway). */
+export function createComposer(opts: { placeholder: string; autofocus?: boolean; guest?: boolean; onSubmit(s: ComposerSubmit): void }): HTMLElement {
   let paper: ComposerSubmit["paper"];
   let reading = false;
 
@@ -201,6 +211,7 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
       ["medium", "Medium", "The default amount of thinking for planning and building parts"],
       ["high", "High", "Most thinking when planning the page (text, numbers, quizzes): fewer slips, but slower and costs more. Parts are built as on Medium"],
     ],
+    ...(opts.guest ? { locked: ["high"] as const, lockedTitle: "Continue with Google to use High" } : {}),
   });
 
   const hands = segmented<Interactivity>({

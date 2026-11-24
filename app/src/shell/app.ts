@@ -2,7 +2,8 @@
 // home screen, a conversation view showing generation progress, and the
 // finished explainer opening full-width in the main area.
 //
-// Signed out, every route shows the sign-in screen (account.ts).
+// Signed out, every route shows the sign-in screen (account.ts); in guest mode (GUEST_MODE=1, .claude/guest-mode-plan.md)
+// the home screen and composer instead, and the first send makes a guest session (ensureUser).
 //
 // Routes: #/                 home
 //         #/c/<id>           conversation (request + progress + result card)
@@ -12,14 +13,14 @@ import { derivePalette } from "../../../shared/color";
 import { buildFollowUp } from "../../../shared/followup";
 import { ANSWER_PREFIX, ASKED_PREFIX, CHECKED_PREFIX, LIMITS, NEW_TOPIC_BRIEF_PREFIX, NEW_TOPIC_PREFIX, OFFER_PREFIX, PLAN_MODES, formulaKey, isQuality, type ExplainerSpec, type GenerateRequest, type FollowUpPlan, type PlanOption, type PlanResponse, type ProgressStep } from "../../../shared/spec";
 import { chat, ConnectionLost, formulaDeeper, generateExplainer, planFollowUp, revertVersion, sectionTool } from "../api";
-import { allowance, onAuthChange, refreshAllowance, restore, type User } from "../auth";
+import { allowance, ApiError, authOptions, guestOut, onAuthChange, refreshAllowance, restore, startGuest, type User } from "../auth";
 import { createChat } from "../render/chatbot";
 import { h, mdToHtml, uid } from "../render/dom";
 import { renderExplainer, type DrawerState } from "../render/explainer";
 import { exportHtml } from "../render/export";
 import { LINK_ICON, openShareDialog } from "./share";
 import { closeHistory, deleteRecord, fetchRecord, flushAll, flushRecord, getRecord, importLegacy, legacyRecords, openHistory, putRecord, type ExplainerRecord } from "../store/history";
-import { allowanceMeter, authView, legacyOffer, openAccountPanel } from "./account";
+import { allowanceMeter, authView, googleButton, guestNudge, legacyOffer, openAccountPanel, signInPrompt, takeAuthError } from "./account";
 import { createComposer, type ComposerChoices, type ComposerEl, type ComposerSubmit } from "./composer";
 import { LEVEL_CHOICES } from "../../../shared/menus";
 import { openSearchPanel, sectionText } from "./section";
@@ -84,6 +85,13 @@ const icon = (svg: string) => h("span", { "aria-hidden": "true", class: "icon", 
 export class App {
   private records: ExplainerRecord[] = [];
   private user: User | null = null;
+  /** Guest mode is on: signed out, the home screen and composer show, and the first send makes a guest. */
+  private guestOk = false;
+  private guestExplainers = 0;
+  /** The guest closed the sign-in card under their explainer (until the session changes). */
+  private guestNudgeClosed = false;
+  /** The latest setUser (history loading), so a guest's first send waits for it. */
+  private userReady: Promise<void> = Promise.resolve();
   /** Polling the server for generations this tab isn't streaming (started before a reload, or the stream broke). */
   private polling = false;
   private running = new Map<string, AbortController>();
@@ -120,8 +128,14 @@ export class App {
     // Pending saves go out before the tab is hidden or closed.
     document.addEventListener("visibilitychange", () => { if (document.hidden) flushAll(); });
     window.addEventListener("pagehide", () => flushAll());
-    onAuthChange((u) => this.setUser(u));
-    await this.setUser(await restore(), true);
+    onAuthChange((u) => { this.userReady = this.setUser(u); });
+    const [u, opts] = await Promise.all([restore(), authOptions()]);
+    this.guestOk = opts.guest;
+    this.guestExplainers = opts.guestExplainers;
+    // Signed out in guest mode the sign-in screen isn't shown, so a failed Google sign-in says so here.
+    if (!u && this.guestOk) { const err = takeAuthError(); if (err) toast(err); }
+    this.userReady = this.setUser(u, true);
+    await this.userReady;
   }
 
   /** Signed in (load the account's history) or out (forget it). */
@@ -133,6 +147,7 @@ export class App {
     this.drawerRec = null;
     this.dock = null;
     this.banner.replaceChildren();
+    this.guestNudgeClosed = false;
     this.records = [];
     if (!u) {
       closeHistory();
@@ -219,10 +234,15 @@ export class App {
     const [kind, id, x, stage] = this.parts();
     this.root.classList.toggle("in-explainer", kind === "c" && x === "x");
     this.root.classList.toggle("signed-out", !this.user);
+    // Only the sign-in page hides the sidebar and top bar; a signed-out guest's home keeps them.
+    this.root.classList.toggle("auth-only", !this.user && !this.guestOk);
     if (window.matchMedia("(max-width: 800px)").matches) this.setSidebar(false);
 
-    if (!this.user) this.view.replaceChildren(authView());
-    else if (kind === "c" && id) {
+    if (!this.user && !this.guestOk) this.view.replaceChildren(authView());
+    else if (!this.user) {
+      if (kind === "c") { location.hash = "#/"; return; }
+      this.showHome();
+    } else if (kind === "c" && id) {
       const rec = this.records.find((r) => r.id === id) ?? (await getRecord(id));
       if (!rec) { location.hash = "#/"; return; }
       const replacing = this.replacerOf(rec);
@@ -261,7 +281,8 @@ export class App {
     }
 
     const list = h("nav.sb-list");
-    if (!this.user) list.append(h("p.sb-empty", null, "Sign in to make explainers. Your history is saved to your account."));
+    if (!this.user && !this.guestOk) list.append(h("p.sb-empty", null, "Sign in to make explainers. Your history is saved to your account."));
+    else if (!this.user) list.append(h("p.sb-empty", null, "Your explainers will appear here. Try it as a guest, or Continue with Google to keep them."));
     else if (!this.records.length) list.append(h("p.sb-empty", null, "Your explainers will appear here."));
     for (const [label, recs] of groups) {
       list.append(h("div.sb-group", null, label));
@@ -277,11 +298,13 @@ export class App {
       h("div.sb-bottom", null,
         this.user ? allowanceMeter(allowance()) : null,
         modeToggle(),
+        // The same Continue with Google button before and after a guest's first send; the first send only adds the Guest row.
+        this.user?.guest || (!this.user && this.guestOk) ? googleButton() : null,
         this.user
           ? h("button.sb-account", { type: "button", onclick: () => openAccountPanel() },
-            h("span.sb-avatar", { "aria-hidden": "true" }, this.user.email.slice(0, 1).toUpperCase()),
-            h("span.sb-account-email", null, this.user.email))
-          : h("a.sb-account", { href: "#/" }, h("span.sb-avatar", { "aria-hidden": "true" }, "→"), "Sign in")));
+            h("span.sb-avatar", { "aria-hidden": "true" }, (this.user.email ?? "Guest").slice(0, 1).toUpperCase()),
+            h("span.sb-account-email", null, this.user.email ?? "Guest"))
+          : this.guestOk ? null : h("a.sb-account", { href: "#/" }, h("span.sb-avatar", { "aria-hidden": "true" }, "→"), "Sign in")));
   }
 
   /** r: a conversation's first record. Links to its latest explainer; delete removes the whole conversation. */
@@ -315,7 +338,7 @@ export class App {
       item.append(h("div.sb-menu", { role: "menu" },
         h("button.sb-menu-item", { type: "button", onclick: () => this.rename(r, item) }, icon(ICON.pencil), "Rename"),
         lastDone ? h("button.sb-menu-item", { type: "button", onclick: () => { this.menuOpen = null; this.drawSidebar(); this.doExport(lastDone.spec!); } }, icon(ICON.download), thread.length > 1 ? "Export latest" : "Export HTML") : null,
-        lastDone ? h("button.sb-menu-item", { type: "button", onclick: () => { this.menuOpen = null; this.drawSidebar(); this.doShare(lastDone.id); } }, icon(LINK_ICON), thread.length > 1 ? "Share latest" : "Share link") : null,
+        lastDone && !this.user?.guest ? h("button.sb-menu-item", { type: "button", onclick: () => { this.menuOpen = null; this.drawSidebar(); this.doShare(lastDone.id); } }, icon(LINK_ICON), thread.length > 1 ? "Share latest" : "Share link") : null,
         del));
     }
     return item;
@@ -349,7 +372,7 @@ export class App {
     if (rec?.spec && x === "x") {
       actions.push(h("a.tb-btn", { href: `#/c/${rec.id}` }, icon(ICON.request), "Request"));
       actions.push(h("button.tb-btn", { type: "button", onclick: () => this.doExport(rec.spec!) }, icon(ICON.download), "Export"));
-      actions.push(h("button.tb-btn", { type: "button", onclick: () => this.doShare(rec.id) }, icon(LINK_ICON), "Share"));
+      if (!this.user?.guest) actions.push(h("button.tb-btn", { type: "button", onclick: () => this.doShare(rec.id) }, icon(LINK_ICON), "Share"));
     } else if (rec?.spec) {
       actions.push(h("a.tb-btn.is-primary", { href: `#/c/${rec.id}/x` }, "Open explainer", h("span", { "aria-hidden": "true" }, "→")));
     }
@@ -378,15 +401,23 @@ export class App {
   // ---------- views ----------
 
   private showHome() {
-    const composer = createComposer({ placeholder: "Describe an AI concept, e.g. “How does LoRA fine-tuning work?”", autofocus: true, onSubmit: (s) => this.submit(s) });
+    const composer = createComposer({ placeholder: "Describe an AI concept, e.g. “How does LoRA fine-tuning work?”", autofocus: true, guest: this.asGuest(), onSubmit: (s) => this.submit(s) });
     const fill = (composer as HTMLElement & { fill(t: string): void }).fill;
     this.view.replaceChildren(h("div.home.shell", null,
       h("div.home-eyebrow", null, h("span.brand-mark", { "aria-hidden": "true" }, "✦"), "ClariTale"),
       h("h1.home-title", null, "What do you want to ", h("em", null, "understand"), "?"),
       h("p.home-sub", null, "Describe an AI concept or attach a research paper. You'll get a page with sliders, live charts, quizzes and a tutor to ask."),
-      composer,
+      guestOut() ? signInPrompt(guestNudge(allowance())) : composer,
       h("div.home-suggest", null, h("span.home-suggest-label", null, "Try one:"), ...SUGGESTIONS.map((s) => h("button.suggest", { type: "button", onclick: () => fill(s.text) }, icon(ICON.spark), s.label))),
-      allowanceMeter(allowance())));
+      this.user ? allowanceMeter(allowance())
+        : this.guestOk ? h("p.home-guest", null, `Try ${this.guestExplainers} explainers free, no sign-in needed. `,
+          h("a", { href: "/api/auth/google/start" }, "Continue with Google"), " to keep them and get more.")
+        : null));
+  }
+
+  /** Sending would run as a guest: a guest session, or signed out with guest mode on (the first send makes one). */
+  private asGuest(): boolean {
+    return !!this.user?.guest || (!this.user && this.guestOk);
   }
 
   /** A conversation: every record in the thread, oldest first, then the follow-up box. */
@@ -396,11 +427,17 @@ export class App {
     const latest = thread.at(-1);
     // Keep the box (and anything typed in it) across the re-renders during generation.
     if (this.dock?.root !== root) {
-      const composer = createComposer({ placeholder: "Follow up…", onSubmit: (s) => this.submit(s, root) });
+      const composer = createComposer({ placeholder: "Follow up…", guest: this.asGuest(), onSubmit: (s) => this.submit(s, root) });
       this.dock = { root, composer, el: h("div.convo-dock", null, composer, h("p.dock-note", null, "Follow-ups continue this conversation: change the explainer above (a new version) or explain a related topic.")) };
     }
     const list = h("div.thread", null, ...thread.flatMap((r) => this.turn(r, thread)));
-    this.view.replaceChildren(h("div.convo.shell", null, list, this.dock.el));
+    // A guest with explainers left: a small, closable sign-in card under the finished explainer, in the thread (it
+    // scrolls with the conversation and never shows on the explainer page itself).
+    if (this.user?.guest && !guestOut() && !this.guestNudgeClosed && latest?.status === "done" && latest.spec) {
+      list.append(signInPrompt(guestNudge(allowance()), undefined, () => { this.guestNudgeClosed = true; this.refresh(latest.id); }));
+    }
+    // A guest who has used every guest explainer: Continue with Google in place of the follow-up box.
+    this.view.replaceChildren(h("div.convo.shell", null, list, guestOut() ? signInPrompt(guestNudge(allowance())) : this.dock.el));
     // Opening an older message of the conversation scrolls to it; otherwise follow the latest.
     if (rec !== latest) list.querySelector(`[data-rec="${CSS.escape(rec.id)}"]`)?.scrollIntoView({ block: "start" });
     else this.view.scrollTo({ top: this.view.scrollHeight });
@@ -629,6 +666,7 @@ export class App {
 
   /** option: the message is a picked option (acceptFixes), passed on to the plan step. */
   private async submit(s: ComposerSubmit, root?: string, option?: PlanOption) {
+    if (!(await this.ensureUser())) return;
     let request: GenerateRequest;
     let title: string;
     if (s.paper) {
@@ -661,6 +699,40 @@ export class App {
     location.hash = `#/c/${rec.id}`;
     if (!base) { if (rec.status === "generating") this.run(rec); return; }
     this.beginFollowUp(rec, base, option);
+  }
+
+  /**
+   * Guest mode: signed out, the first send makes a guest session and waits for its (empty) history. False: no session
+   * (guest mode off, or no more guests from this network today): the reader is offered Continue with Google.
+   */
+  private async ensureUser(): Promise<boolean> {
+    if (this.user) return true;
+    if (!this.guestOk) return false;
+    try {
+      await startGuest();
+      await this.userReady;
+      return !!this.user;
+    } catch (e) {
+      if (e instanceof ApiError && (e.code === "guest_limit" || e.code === "guest_off")) this.showGuestPrompt(e.message);
+      else toast(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  }
+
+  /** Continue with Google above the view (a guest's nudge, or why no guest explainer can be made). */
+  private showGuestPrompt(text: string) {
+    this.banner.replaceChildren(signInPrompt(text));
+  }
+
+  /**
+   * After a guest's run, with the allowance refreshed: the composer is swapped for Continue with Google once the guest
+   * explainers are used up; otherwise the conversation is redrawn so its sign-in card shows the new count. No banner:
+   * one above the view stayed on every page, the explainer included.
+   */
+  private afterGuestRun(id: string) {
+    if (!this.user?.guest) return;
+    if (guestOut()) this.route();
+    else this.refresh(id);
   }
 
   /**
@@ -1259,7 +1331,7 @@ export class App {
       if (rec.replaces) await this.settleRetry(rec);
     } finally {
       this.running.delete(rec.id);
-      refreshAllowance().then(() => this.drawSidebar());
+      refreshAllowance().then(() => { this.drawSidebar(); this.afterGuestRun(rec.id); });
     }
     // When done, the conversation shows the result card; the reader opens the explainer from it.
   }

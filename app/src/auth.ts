@@ -3,8 +3,12 @@
 // token lives in an httpOnly cookie the server sets, and restore() trades it for a new access token when
 // the page loads. authFetch() adds the token to API calls and refreshes it once on a 401.
 
-export interface User { id: string; email: string; plan: string; createdAt: number }
-export interface Allowance { plan: string; generationsUsed: number; generationsLimit: number; usdUsed: number; usdLimit: number; resetsAt: number }
+/** email is null for a guest (guest mode: an account made without signing in, GUEST_EXPLAINERS explainers in all). */
+export interface User { id: string; email: string | null; guest?: boolean; plan: string; createdAt: number }
+/** A guest's allowance counts in all (not per day); dailyLimit is what signing in gives per day. */
+export interface Allowance { plan: string; guest?: boolean; generationsUsed: number; generationsLimit: number; usdUsed: number; usdLimit: number; resetsAt: number; dailyLimit?: number }
+/** What the signed-out page offers (GET /api/auth/options): the composer as a guest, or only Continue with Google. */
+export interface AuthOptions { guest: boolean; guestExplainers: number }
 interface Session { accessToken: string; expiresAt: number; user: User; allowance: Allowance }
 
 /** An API error: the server's message, plus its code and per-field messages when it sent them. */
@@ -66,6 +70,35 @@ async function sessionCall(path: string, body: unknown, method = "POST"): Promis
   return s;
 }
 
+
+let options: Promise<AuthOptions> | null = null;
+
+/** Whether guest mode is on (asked once; if the server can't be reached, only sign-in is offered). */
+export function authOptions(): Promise<AuthOptions> {
+  options ??= (async () => {
+    try {
+      const res = await request("/api/auth/options", { method: "GET" });
+      if (!res.ok) return { guest: false, guestExplainers: 0 };
+      const o = (await res.json()) as Partial<AuthOptions>;
+      return { guest: o.guest === true, guestExplainers: Number(o.guestExplainers) || 0 };
+    } catch {
+      options = null; // try again next time
+      return { guest: false, guestExplainers: 0 };
+    }
+  })();
+  return options;
+}
+
+/** A new guest session (the reader's first send in guest mode). Throws ApiError ("guest_limit", "guest_off"). */
+export async function startGuest(): Promise<User> {
+  return (await sessionCall("/api/auth/guest", {})).user;
+}
+
+/** The guest has used every guest explainer. Only the count: the promise is GUEST_EXPLAINERS explainers, whatever they
+ * cost. (GUEST_USD is a safety limit a normal guest never reaches; past it the server's 429 says so itself.) */
+export function guestOut(a: Allowance | null = allowance()): boolean {
+  return !!a?.guest && a.generationsUsed >= a.generationsLimit;
+}
 
 /** A new access token from the refresh cookie (one request at a time, however many calls ask). Null = signed out. */
 export function refresh(): Promise<Session | null> {
@@ -158,6 +191,12 @@ export async function logoutEverywhere(): Promise<void> {
 /** Deleting is confirmed by typing the account's email (the server checks it). */
 export async function deleteAccount(email: string): Promise<void> {
   await apiJSON("/api/auth/me", "DELETE", { email });
+  set(null);
+}
+
+/** Guest mode: delete the guest and its explainers, and end the session (a guest has no email to type). */
+export async function deleteGuest(): Promise<void> {
+  await apiJSON("/api/auth/me", "DELETE", {});
   set(null);
 }
 

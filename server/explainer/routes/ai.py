@@ -42,6 +42,7 @@ GEN_LIMIT = parse_limit("3/minute")
 CHAT_LIMIT = parse_limit("20/minute")
 
 DEBUG_FLAGS = ("debugRejected",)  # scripts/variety.mjs only, with ALLOW_DEBUG=1 (audit F10)
+GUEST_EFFORTS = ("low", "medium")  # guest mode: no High
 # What /api/generate answers for anything Reader and Explorer don't run (an old mode's page, an old app tab, a script).
 MODE_OFF_MESSAGE = "This page was made with an older mode that's no longer available. Start a new conversation to change it."
 
@@ -52,9 +53,13 @@ class GenerationCancelled(BaseException):
 
 
 def _policy(ai: dict[str, Any], req: dict) -> dict:
-    """What the server allows of a parsed GenerateRequest, whatever the client sent."""
+    """What the server allows of a parsed GenerateRequest, whatever the client sent. A guest runs at Low or Medium
+    effort only: High (or none sent, which would fall back to the server's plan effort) runs as Medium, so the guest's
+    explainers stay cheap enough for the GUEST_USD safety limit. Thinking is left as asked."""
     if not ai.get("allow_debug"):
         req = {k: v for k, v in req.items() if k not in DEBUG_FLAGS}
+    if g.user.is_guest and req.get("effort") not in GUEST_EFFORTS:
+        req = {**req, "effort": "medium"}
     return req
 
 
