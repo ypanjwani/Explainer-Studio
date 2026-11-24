@@ -65,6 +65,16 @@ class Settings:
     google_client_secret: str = ""
     google_redirect_uri: str = ""
     password_auth: bool = False
+    # Guest mode (.claude/guest-mode-plan.md): try ClariTale without signing in. Guest explainers come out of the day's
+    # FREE_DAILY_GENERATIONS once the guest signs in (the guest moves into the account).
+    guest_mode: bool = False
+    guest_explainers: int = 2  # per guest, in all (not per day)
+    guest_usd: float = 0.50  # AI spend per guest, in all: a safety limit (heavy chat), not the allowance (guest_explainers)
+    guest_network_daily: int = 5  # new guests per network per day; 0 = off
+    guest_global_daily_usd: float = 3.0  # all guests together, per day
+    # A guest's session (refresh token and cookie), renewed on each visit. Short, so a guest nobody comes back to has no live
+    # token after it and guests.prune can delete it (with REFRESH_TOKEN_DAYS it lingered ~30 days).
+    guest_refresh_days: int = 2
 
     @staticmethod
     def from_env() -> "Settings":
@@ -96,4 +106,10 @@ class Settings:
             google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET", "").strip(),
             google_redirect_uri=os.environ.get("GOOGLE_REDIRECT_URI", "").strip(),
             password_auth=os.environ.get("PASSWORD_AUTH", "") == "1",
+            guest_mode=os.environ.get("GUEST_MODE", "") == "1",
+            guest_explainers=max(0, int(_num("GUEST_EXPLAINERS", 2))),
+            guest_usd=max(0.0, _num("GUEST_USD", 0.50)),
+            guest_network_daily=max(0, int(_num("GUEST_NETWORK_DAILY", 5))),
+            guest_global_daily_usd=max(0.0, _num("GUEST_GLOBAL_DAILY_USD", 3)),
+            guest_refresh_days=max(1, int(_num("GUEST_REFRESH_DAYS", 2))),
         )

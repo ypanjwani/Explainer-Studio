@@ -48,6 +48,18 @@ services:
         value: "2"
       - key: NETWORK_DAILY_SIGNUPS
         value: "20"
+      # Guest mode (.claude/guest-mode-plan.md): 2 explainers without signing in. Publish the Google app (out of Testing)
+      # first, or guests who reach the limit can't sign in.
+      - key: GUEST_MODE
+        value: "1"
+      - key: GUEST_EXPLAINERS
+        value: "2"
+      - key: GUEST_USD
+        value: "0.50"
+      - key: GUEST_NETWORK_DAILY
+        value: "5"
+      - key: GUEST_GLOBAL_DAILY_USD
+        value: "3"
       - key: RATELIMIT_STORAGE_URI
         fromService:
           type: keyvalue

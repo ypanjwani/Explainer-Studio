@@ -1,7 +1,8 @@
 // Accounts in the app shell: the sign-in screen ("Continue with Google", the only way in), the account panel
-// (today's free allowance, sign out, delete account) and the offer to import pre-account history.
+// (today's free allowance, sign out, delete account) and the offer to import pre-account history. Guest mode: the
+// guest meter, the "Continue with Google" prompt (signInPrompt) and the guest's account panel.
 
-import { allowance, currentUser, deleteAccount, logout, logoutEverywhere, refreshAllowance, type Allowance } from "../auth";
+import { allowance, currentUser, deleteAccount, deleteGuest, guestOut, logout, logoutEverywhere, refreshAllowance, type Allowance } from "../auth";
 import { h } from "../render/dom";
 import { temperatureDemo } from "./authDemo";
 import { modeButton } from "./mode";
@@ -34,7 +35,7 @@ const AUTH_ERRORS: Record<string, string> = {
 };
 
 /** The error the Google sign-in sent back in the address, once: it is removed from the address at once. */
-function takeAuthError(): string | null {
+export function takeAuthError(): string | null {
   const params = new URLSearchParams(location.search);
   const code = params.get("auth_error");
   if (code === null) return null;
@@ -54,13 +55,7 @@ export function authView(): HTMLElement {
   const googleError = takeAuthError();
   if (googleError) formError.textContent = googleError;
 
-  const google = h("a.auth-submit.auth-google", { href: "/api/auth/google/start" },
-    h("span.auth-google-g", { html: GOOGLE_G }), h("span", null, "Continue with Google")) as HTMLAnchorElement;
-  // A full-page trip to Google and back; the button shows it is working meanwhile.
-  google.addEventListener("click", () => {
-    google.classList.add("is-busy");
-    google.replaceChildren(h("span.auth-spinner", { "aria-hidden": "true" }), h("span", null, "Opening Google…"));
-  });
+  const google = googleButton();
 
   queueMicrotask(() => google.focus());
 
@@ -89,7 +84,42 @@ export function authView(): HTMLElement {
         h("a", { href: "/privacy.html", target: "_blank", rel: "noopener" }, "Privacy"))));
 }
 
-/** "3 of 10 explainers today" with a small bar. */
+const GOOGLE_START = "/api/auth/google/start";
+
+/** The "Continue with Google" button: a full-page trip to Google and back (a guest's pages move into the account). */
+export function googleButton(label = "Continue with Google"): HTMLAnchorElement {
+  const a = h("a.auth-submit.auth-google", { href: GOOGLE_START },
+    h("span.auth-google-g", { html: GOOGLE_G }), h("span", null, label)) as HTMLAnchorElement;
+  a.addEventListener("click", () => {
+    a.classList.add("is-busy");
+    a.replaceChildren(h("span.auth-spinner", { "aria-hidden": "true" }), h("span", null, "Opening Google…"));
+  });
+  return a;
+}
+
+/**
+ * Guest mode: a message with the Google button (under a guest's finished explainer, and in place of the composer once
+ * they're used up). onClose adds a ✕ that hides it.
+ */
+export function signInPrompt(text: string, note?: string, onClose?: () => void): HTMLElement {
+  return h("div.guest-prompt.shell", { role: "region", "aria-label": "Sign in" },
+    h("p.guest-prompt-text", null, text),
+    googleButton(),
+    onClose ? h("button.guest-prompt-close", { type: "button", "aria-label": "Hide", title: "Hide", onclick: onClose }, "✕") : null,
+    note ? h("p.guest-prompt-note", null, note) : null);
+}
+
+/**
+ * The sign-in nudge for a guest: what an account gives per day. Not "N more today": an existing account may already have
+ * used some of today's, and the guest's explainers count toward them once it signs in.
+ */
+export function guestNudge(a: Allowance | null): string {
+  const daily = a?.dailyLimit ?? 10;
+  return guestOut(a)
+    ? `You've used your free guest explainers. Continue with Google to keep your pages and get ${daily} explainers a day.`
+    : `Sign in with Google to keep your pages and get ${daily} explainers a day.`;
+}
+
 /**
  * "3 of 10 free explainers today" (sidebar, home, account panel). Shown: it is a count, not a cost. Set false to hide it;
  * the server enforces the daily limits either way and says so when one is reached.
@@ -98,6 +128,14 @@ const SHOW_ALLOWANCE = true;
 
 export function allowanceMeter(a: Allowance | null): HTMLElement | null {
   if (!a || !SHOW_ALLOWANCE) return null;
+  if (a.guest) {
+    const left = Math.max(0, a.generationsLimit - a.generationsUsed);
+    const out = guestOut(a);
+    return h("div.allow.is-guest", { class: out ? "is-out" : "" },
+      h("div.allow-label", null, out ? "You've used your guest explainers" : `Guest · ${left} of ${a.generationsLimit} explainers left`),
+      h("div.allow-bar", { role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(a.generationsLimit), "aria-valuenow": String(a.generationsUsed), "aria-label": "Guest explainers used" },
+        h("span", { style: `width: ${a.generationsLimit ? Math.min(100, (100 * a.generationsUsed) / a.generationsLimit) : 100}%` })));
+  }
   const pct = a.generationsLimit ? Math.min(100, (100 * a.generationsUsed) / a.generationsLimit) : 100;
   const out = a.generationsUsed >= a.generationsLimit || a.usdUsed >= a.usdLimit;
   return h("div.allow", { class: out ? "is-out" : "" },
@@ -111,6 +149,8 @@ export function allowanceMeter(a: Allowance | null): HTMLElement | null {
 export async function openAccountPanel(): Promise<void> {
   const user = currentUser();
   if (!user) return;
+  if (user.guest || !user.email) return openGuestPanel();
+  const email = user.email;
   const dialog = h("dialog.account.shell", { "aria-labelledby": "account-title" }) as HTMLDialogElement;
   const close = () => { dialog.close(); dialog.remove(); };
   const status = h("p.account-status", { role: "status" });
@@ -118,14 +158,14 @@ export async function openAccountPanel(): Promise<void> {
   refreshAllowance().then((a) => meter.replaceChildren(allowanceMeter(a) ?? ""));
 
   // Delete account: confirmed by typing the account's email (the server checks it).
-  const delEmail = h("input.auth-input", { type: "email", autocomplete: "off", maxlength: 320, placeholder: user.email }) as HTMLInputElement;
+  const delEmail = h("input.auth-input", { type: "email", autocomplete: "off", maxlength: 320, placeholder: email }) as HTMLInputElement;
   const delF = field("Type your email to confirm", delEmail);
   const delForm = h("form.account-form.is-danger", { novalidate: true }, delF.el,
     h("button.btn-pill.is-danger", { type: "submit" }, "Delete my account and history")) as HTMLFormElement;
   delForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     delF.error(null);
-    if (delEmail.value.trim().toLowerCase() !== user.email) { delF.error("Type this account's email."); return; }
+    if (delEmail.value.trim().toLowerCase() !== email) { delF.error("Type this account's email."); return; }
     try {
       await deleteAccount(delEmail.value);
       close();
@@ -146,6 +186,33 @@ export async function openAccountPanel(): Promise<void> {
       h("button.btn-pill", { type: "button", onclick: async () => { await logoutEverywhere().catch(() => undefined); close(); } }, "Sign out on all devices")),
     h("details.account-section", null, h("summary", null, "Delete account"),
       h("p.account-warn", null, "This permanently deletes your account and every explainer in it. It can't be undone."), delForm));
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("click", (e) => { if (e.target === dialog) close(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/** A guest's panel: the guest allowance, Continue with Google (the pages move into the account), or end the guest session. */
+function openGuestPanel(): void {
+  const dialog = h("dialog.account.shell", { "aria-labelledby": "account-title" }) as HTMLDialogElement;
+  const close = () => { dialog.close(); dialog.remove(); };
+  const meter = h("div", null, allowanceMeter(allowance()));
+  const status = h("p.account-status", { role: "status" });
+  refreshAllowance().then((a) => meter.replaceChildren(allowanceMeter(a) ?? ""));
+  dialog.append(
+    h("div.account-head", null,
+      h("h2", { id: "account-title" }, "Guest"),
+      h("button.icon-btn", { type: "button", "aria-label": "Close", onclick: close }, "✕")),
+    h("p.account-email", null, "You're trying ClariTale as a guest.", h("span.account-plan", null, "Guest")),
+    meter,
+    h("p.account-warn", null, guestNudge(allowance())),
+    googleButton(),
+    h("details.account-section", null, h("summary", null, "Delete guest explainers"),
+      h("p.account-warn", null, "This deletes every explainer made in this guest session and ends it. It can't be undone. To keep them, Continue with Google instead."),
+      status,
+      h("button.btn-pill.is-danger", { type: "button", onclick: async () => {
+        try { await deleteGuest(); close(); } catch (e) { status.textContent = e instanceof Error ? e.message : String(e); }
+      } }, "Delete guest explainers and end session")));
   dialog.addEventListener("close", () => dialog.remove());
   dialog.addEventListener("click", (e) => { if (e.target === dialog) close(); });
   document.body.append(dialog);

@@ -73,6 +73,9 @@ def _shared_spec(data: dict, mode: object) -> dict:
 @require_auth
 def create() -> Response:
     rate_limit(WRITE_LIMIT, "share-write", g.user.id, "Too many requests. Please wait a minute.")
+    # Guest mode: no public pages from accounts nobody signed in to (the app hides Share for guests).
+    if g.user.is_guest:
+        raise ApiError(403, "Continue with Google to share your explainers.", "guest_share")
     body = json_body()
     record_id = body.get("recordId") if isinstance(body, dict) else None
     if not isinstance(record_id, str) or not record_id or len(record_id) > 64:

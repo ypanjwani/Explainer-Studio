@@ -201,6 +201,8 @@ a { color: inherit; }
 .cmp-mode::-webkit-scrollbar { display: none; }
 .cmp-mode-btn { border: 0; background: transparent; padding: 5px 11px; border-radius: 8px; cursor: pointer; font-size: 0.8rem; font-weight: 500; color: var(--muted); white-space: nowrap; transition: color 0.15s, background 0.15s; }
 .cmp-mode-btn:hover { color: var(--text); }
+.cmp-mode-btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.cmp-mode-btn[aria-disabled="true"]:hover { color: var(--muted); }
 .cmp-mode-btn[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
 .cmp-mode-label { align-self: center; padding: 0 4px 0 8px; font-size: 0.72rem; color: var(--muted); }
 
@@ -444,7 +446,7 @@ a { color: inherit; }
 .allow.is-out .allow-bar span { background: var(--bad); }
 
 /* ---------- sign-in page (account.ts authView) ---------- */
-.app.signed-out .sidebar, .app.signed-out .topbar, .app.signed-out .scrim, .app.signed-out .banner-host { display: none; }
+.app.auth-only .sidebar, .app.auth-only .topbar, .app.auth-only .scrim, .app.auth-only .banner-host { display: none; }
 .auth-page { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); min-height: 100%; background: var(--bg); }
 
 .auth-brand {
@@ -623,7 +625,7 @@ a { color: inherit; }
 @media (max-width: 800px) {
   .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; box-shadow: var(--shadow-lg); }
   .app.sb-closed .sidebar { margin-left: 0; transform: translateX(-100%); box-shadow: none; }
-  .app:not(.sb-closed):not(.signed-out) .scrim { display: block; position: fixed; inset: 0; z-index: 45; background: rgba(10, 10, 16, 0.45); }
+  .app:not(.sb-closed):not(.auth-only) .scrim { display: block; position: fixed; inset: 0; z-index: 45; background: rgba(10, 10, 16, 0.45); }
   .tb-toggle { display: inline-grid; }
   .tb-btn { padding: 6px 10px; font-size: 0.82rem; }
   .msg.is-user { max-width: 92%; }
@@ -638,3 +640,18 @@ a { color: inherit; }
   .cmp-mode-btn { flex: 1; padding: 5px 6px; }
 }
 
+
+/* Guest mode (.claude/guest-mode-plan.md): the Continue with Google prompt (banner, and in place of the composer once a
+   guest's explainers are used up), the signed-out home note and the sidebar's Google button. */
+.guest-prompt { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; margin: 8px 16px 0; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); font-size: 0.9rem; }
+.guest-prompt-text { margin: 0; flex: 1 1 260px; line-height: 1.5; }
+.guest-prompt-note { margin: 0; flex-basis: 100%; color: var(--muted); font-size: 0.8rem; }
+.guest-prompt .auth-google { width: auto; padding-inline: 18px; }
+.home > .guest-prompt, .convo > .guest-prompt { width: 100%; max-width: 760px; margin: 0; box-sizing: border-box; }
+.thread > .guest-prompt { width: 100%; margin: 0; padding: 8px 10px 8px 14px; box-sizing: border-box; font-size: 0.85rem; }
+.thread > .guest-prompt .auth-google { height: 34px; font-size: 0.82rem; }
+.guest-prompt-close { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 0.9rem; cursor: pointer; }
+.guest-prompt-close:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); color: inherit; }
+.home-guest { margin: 2px 0 0; color: var(--muted); font-size: 0.82rem; text-align: center; }
+.home-guest a { color: inherit; }
+.sb-bottom > .auth-google { width: 100%; height: 40px; margin-top: 0; padding: 0 12px; font-size: 0.85rem; }
