@@ -9,7 +9,7 @@ import { h } from "../render/dom";
 import { isDark } from "./mode";
 import { DEFAULT_MODE, MODES, modeInfo } from "./modes";
 
-/** Level and How hands-on in Options. Hidden for v1 (only Effort, Thinking, Page colours); the code stays. */
+/** Level and How hands-on in the mode menu. Hidden for v1 (only Effort and Page colours there, plus the Think button); the code stays. */
 const MORE_OPTIONS = false;
 
 export interface ComposerSubmit {
@@ -19,7 +19,7 @@ export interface ComposerSubmit {
   effort: GenEffort;
   interactivity: Interactivity;
   level: LevelChoice;
-  /** Code Lab 2.0, 3.0 and 4.0 only: Haiku thinks before planning each chart (off = cheaper and faster). */
+  /** Explorer only (the Think button): Haiku thinks before planning and building each playground (off = cheaper and faster). */
   planThinking: boolean;
   /** Page colours: the explainer opens and exports in this. */
   colorMode: "light" | "dark";
@@ -71,12 +71,16 @@ function segmented<T extends string>(o: {
   return { el, value: current };
 }
 
-/** A dropdown menu ("Interactive ▾"), remembered per browser. Each option shows its name and a one-line description.
- * Keyboard: Enter, Space or the arrow keys open it; arrows move, Enter picks, Escape closes. */
+/** A dropdown menu ("Explorer ▾"), remembered per browser. Each option shows its name and a one-line description.
+ * footer: more controls under a divider (Effort, Page colours); using them leaves the menu open. suffix: extra text on the
+ * button ("Explorer · High"), redrawn by redraw().
+ * Keyboard: Enter, Space or the arrow keys open it; arrows move, Enter picks, Tab reaches the footer, Escape closes. */
 function dropdown<T extends string>(o: {
   label: string; key: string; fallback: T;
   onChange?: () => void;
   options: readonly (readonly [T, string, string])[];
+  footer?: HTMLElement[];
+  suffix?: () => string;
 }) {
   const store = stored(o.key, o.options.map((x) => x[0]), o.fallback);
   let chosen = store.load();
@@ -89,11 +93,15 @@ function dropdown<T extends string>(o: {
     it.addEventListener("click", () => pick(v));
     return it;
   });
-  const menu = h("div.cmp-pick-menu", { role: "listbox", "aria-label": o.label, hidden: true }, ...items);
+  // The mode items are the listbox; the footer's switches sit beside it in the menu (not inside a listbox).
+  const list = h("div.cmp-pick-list", { role: "listbox", "aria-label": o.label }, ...items);
+  const menu = h("div.cmp-pick-menu", { role: "dialog", "aria-label": o.label, hidden: true }, list,
+    ...(o.footer?.length ? [h("div.cmp-pick-sep", { "aria-hidden": "true" }), ...o.footer] : []));
   const el = h("div.cmp-pick", null, btn, menu);
 
   function draw() {
-    name.textContent = o.options.find((x) => x[0] === chosen)?.[1] ?? "";
+    const extra = o.suffix?.() ?? "";
+    name.textContent = (o.options.find((x) => x[0] === chosen)?.[1] ?? "") + (extra ? ` · ${extra}` : "");
     items.forEach((it, i) => it.setAttribute("aria-selected", String(o.options[i][0] === chosen)));
   }
   function pick(v: T) {
@@ -114,7 +122,8 @@ function dropdown<T extends string>(o: {
       const next = at < 0 ? 0 : (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
       items[next].focus();
     } else if ((e.key === "Enter" || e.key === " ") && at >= 0) { e.preventDefault(); pick(o.options[at][0]); }
-    else if (e.key === "Tab") setOpen(false);
+    // Tab moves through the footer's switches; the menu closes once focus has left it (clicks outside: `outside`).
+    else if (e.key === "Tab") setTimeout(() => { if (!el.contains(document.activeElement)) setOpen(false); });
   };
   function setOpen(open: boolean) {
     menu.hidden = !open;
@@ -137,7 +146,7 @@ function dropdown<T extends string>(o: {
     if (!isOpen() && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); setOpen(true); }
   });
   draw();
-  return { el, value: () => chosen };
+  return { el, value: () => chosen, redraw: draw };
 }
 
 /** guest: guest mode (a guest, or signed out with guest mode on): Effort High is locked (the server runs it as Medium anyway). */
@@ -198,12 +207,6 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   });
 
-  const mode = dropdown<Quality>({
-    // Reader and Explorer only (modes.ts). A saved choice of a mode no longer on the menu falls back to DEFAULT_MODE;
-    // old explainers made with other modes still open and show their mode's name.
-    label: "Generation mode", key: "quality", fallback: DEFAULT_MODE, onChange: () => drawOptions(),
-    options: MODES.map((m) => [m.id, m.name, m.description] as const),
-  });
   const effort = segmented<GenEffort>({
     label: "Effort", key: "effort", fallback: "medium", onChange: () => drawOptions(),
     options: [
@@ -225,21 +228,6 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
     options: (Object.keys(LEVEL_CHOICES) as LevelChoice[]).map((k) => [k, LEVEL_CHOICES[k].split(":")[0], k === "auto" ? "Auto: chosen from the topic" : LEVEL_CHOICES[k]] as const),
   });
 
-  // Thinking (Explorer): whether Haiku thinks before planning and building each playground.
-  // Measured Oct 2026: off cost ~40% less and was ~25% faster, with a few more charts rejected by the reviewer.
-  const thinking = segmented<"off" | "on">({
-    label: "Thinking", key: "planThinking", fallback: "off", onChange: () => drawOptions(),
-    options: [
-      ["off", "Off", "Interactive parts are planned and built without thinking: cheaper and faster"],
-      ["on", "On", "Haiku thinks before planning and building each interactive part: costs more and is slower"],
-    ],
-  });
-  const thinkingHint = h("span.cmp-opt-hint", null, "Think before planning and building interactive parts");
-  const thinkingRow = h("div.cmp-opt", null,
-    h("div.cmp-opt-head", null, h("span.cmp-opt-label", null, "Thinking"), thinkingHint), thinking.el,
-    h("p.cmp-opt-note", null, "Off costs about 40% less and is faster. On can keep a few more charts."));
-  const isChartLab = () => !!modeInfo(mode.value())?.thinking;
-
   // Page colours: stamped on the page, so it opens and exports in it. First time = what the app shows now.
   const colors = segmented<"light" | "dark">({
     label: "Page colours", key: "pageMode", fallback: isDark() ? "dark" : "light",
@@ -249,47 +237,61 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
     ],
   });
 
-  // v1 (Nov 2026): only Effort, Thinking and Page colours are shown. Level and How hands-on are hidden and send their
-  // defaults (Auto, Balanced; not a remembered choice the reader can no longer see); set MORE_OPTIONS to bring them back.
+  // v1 (Nov 2026): only Effort and Page colours are shown (in the mode menu), plus the Think button. Level and How hands-on
+  // are hidden and send their defaults (Auto, Balanced; not a remembered choice the reader can no longer see); set
+  // MORE_OPTIONS to bring them back.
   const levelValue = () => (MORE_OPTIONS ? level.value() : "auto");
   const handsValue = () => (MORE_OPTIONS ? hands.value() : "balanced");
 
-  // The options live in a small popover behind "Options"; a dot shows when any is changed.
+  // The options sit under the modes in the mode menu (Nov 24 2026; they were behind an "Options" button).
   const optRow = (label: string, hint: string, el: HTMLElement) => h("div.cmp-opt", null, h("div.cmp-opt-head", null, h("span.cmp-opt-label", null, label), h("span.cmp-opt-hint", null, hint)), el);
-  const pop = h("div.cmp-pop", { role: "dialog", "aria-label": "Options", hidden: true },
-    ...(MORE_OPTIONS ? [optRow("Level", "Who the page is written for", level.el), optRow("How hands-on", "Reading vs. things to play with", hands.el)] : []),
-    optRow("Effort", "More thinking: slower, fewer slips", effort.el),
-    thinkingRow,
-    optRow("Page colours", "Kept when you export", colors.el));
-  const optBtn = h("button.cmp-opts-btn", { type: "button", "aria-expanded": "false", "aria-haspopup": "dialog", title: "Effort, thinking, page colours" },
-    h("span", { "aria-hidden": "true", html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>' }),
-    h("span", null, "Options"), h("span.cmp-opts-dot", { "aria-hidden": "true" }));
+  const EFFORT_NAMES: Record<GenEffort, string> = { low: "Low", medium: "Medium", high: "High" };
+  const mode = dropdown<Quality>({
+    // Reader and Explorer only (modes.ts). A saved choice of a mode no longer on the menu falls back to DEFAULT_MODE;
+    // old explainers made with other modes still open and show their mode's name.
+    label: "Generation mode", key: "quality", fallback: DEFAULT_MODE, onChange: () => drawOptions(),
+    options: MODES.map((m) => [m.id, m.name, m.description] as const),
+    footer: [
+      ...(MORE_OPTIONS ? [optRow("Level", "Who the page is written for", level.el), optRow("How hands-on", "Reading vs. things to play with", hands.el)] : []),
+      optRow("Effort", "More thinking: slower, fewer slips", effort.el),
+      optRow("Page colours", "Kept when you export", colors.el),
+    ],
+    // "Explorer · High": Effort shows on the button only when it isn't the default.
+    suffix: () => (effort.value() === "medium" ? "" : EFFORT_NAMES[effort.value()]),
+  });
+  const isChartLab = () => !!modeInfo(mode.value())?.thinking;
+
+  // Think (Explorer): whether Haiku thinks before planning and building each playground. On by default (Nov 24 2026).
+  // Measured Oct 2026: off cost ~40% less and was ~25% faster, with a few more charts rejected by the reviewer.
+  const thinkStore = stored<"on" | "off">("planThinking", ["on", "off"], "on");
+  let thinkOn = thinkStore.load() === "on";
+  const think = h("button.cmp-think", { type: "button", "aria-label": "Think" },
+    h("span", { "aria-hidden": "true", html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.74V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.26A7 7 0 0 0 12 2z"/></svg>' }),
+    h("span.cmp-think-label", null, "Think"));
+  think.addEventListener("click", () => {
+    if (!isChartLab()) return;
+    thinkOn = !thinkOn;
+    thinkStore.save(thinkOn ? "on" : "off");
+    drawOptions();
+  });
+
   function drawOptions() {
-    optBtn.classList.toggle("is-changed", levelValue() !== "auto" || handsValue() !== "balanced" || effort.value() !== "medium"
-      || (isChartLab() && thinking.value() === "on"));
-    thinkingRow.classList.toggle("is-off", !isChartLab());
-    thinkingHint.textContent = isChartLab() ? "Think before planning and building interactive parts" : "Only for Explorer";
+    mode.redraw();
+    const can = isChartLab();
+    think.setAttribute("aria-pressed", String(can && thinkOn));
+    if (can) think.removeAttribute("aria-disabled");
+    else think.setAttribute("aria-disabled", "true");
+    think.title = !can ? "Thinking is only for Explorer"
+      : thinkOn ? "Thinking on: plans and builds interactive parts more carefully (slower, about 40% more cost). Click to turn off."
+      : "Thinking off: cheaper and faster. Click to think before building interactive parts.";
   }
-  const outside = (e: Event) => { if (!pop.contains(e.target as Node) && !optBtn.contains(e.target as Node)) setPop(false); };
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setPop(false); optBtn.focus(); } };
-  function setPop(open: boolean) {
-    pop.hidden = !open;
-    optBtn.setAttribute("aria-expanded", String(open));
-    // Open upward when there's room above the button inside the scrolling view (the home box sits mid-page), else downward.
-    if (open) {
-      const top = optBtn.closest(".view")?.getBoundingClientRect().top ?? 0;
-      pop.classList.toggle("is-below", optBtn.getBoundingClientRect().top - top < pop.offsetHeight + 16);
-    }
-    if (open) { document.addEventListener("pointerdown", outside); document.addEventListener("keydown", onKey); }
-    else { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", onKey); }
+  function choices(): ComposerChoices {
+    return { quality: mode.value(), effort: effort.value(), interactivity: handsValue(), level: levelValue(),
+      planThinking: isChartLab() && thinkOn, colorMode: colors.value() };
   }
-  optBtn.addEventListener("click", () => setPop(optBtn.getAttribute("aria-expanded") !== "true"));
   drawOptions();
 
-  const choices = (): ComposerChoices => ({ quality: mode.value(), effort: effort.value(), interactivity: handsValue(), level: levelValue(),
-    planThinking: isChartLab() && thinking.value() === "on", colorMode: colors.value() });
-
-  const form = h("form.composer", { novalidate: true }, chips, textarea, h("div.cmp-row", null, attach, mode.el, h("div.cmp-opts", null, optBtn, pop), send), file);
+  const form = h("form.composer", { novalidate: true }, chips, textarea, h("div.cmp-row", null, attach, mode.el, think, send), file);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     if (send.disabled) return;

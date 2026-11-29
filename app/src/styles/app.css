@@ -217,7 +217,7 @@ a { color: inherit; }
 .cmp-pick-chev { display: inline-flex; color: var(--muted); transition: transform 0.15s; }
 .cmp-pick-btn[aria-expanded="true"] .cmp-pick-chev { transform: rotate(180deg); }
 .cmp-pick-menu {
-  position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 30; width: min(340px, calc(100vw - 32px));
+  position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 30; width: min(360px, calc(100vw - 32px));
   padding: 6px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
   display: flex; flex-direction: column; gap: 2px; animation: pop-in 0.16s ease;
 }
@@ -232,21 +232,25 @@ a { color: inherit; }
 .cmp-pick-opt[aria-selected="true"] .cmp-pick-opt-name { color: var(--accent); }
 .cmp-pick-opt-desc { font-size: 0.74rem; line-height: 1.4; color: var(--muted); }
 
-.cmp-opts { position: relative; }
-.cmp-opts-btn {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 10px; cursor: pointer;
+/* Think (Explorer): a one-click switch in the composer row, on by default. */
+.cmp-think {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 10px; border-radius: 10px; cursor: pointer;
   border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 0.8rem; font-weight: 600;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
 }
-.cmp-opts-btn:hover, .cmp-opts-btn[aria-expanded="true"] { border-color: var(--border-strong); color: var(--text); background: var(--surface-2); }
-.cmp-opts-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: none; }
-.cmp-opts-btn.is-changed .cmp-opts-dot { display: block; }
-.cmp-pop {
-  position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 30; width: min(380px, calc(100vw - 32px));
-  padding: 8px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
-  display: flex; flex-direction: column; gap: 2px; animation: pop-in 0.16s ease;
+.cmp-think > span:first-child { display: inline-flex; }
+.cmp-think:hover { border-color: var(--border-strong); color: var(--text); }
+.cmp-think[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
-.cmp-pop[hidden] { display: none; }
-.cmp-pop.is-below { bottom: auto; top: calc(100% + 10px); }
+.cmp-think[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.cmp-think[aria-disabled="true"]:hover { border-color: var(--border); color: var(--text-2); }
+
+/* The options under the modes in the mode menu (Effort, Page colours). */
+.cmp-pick-list { display: flex; flex-direction: column; gap: 2px; }
+.cmp-pick-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.cmp-pick-menu .cmp-opt { padding: 8px 10px 10px; }
 .cmp-opt { padding: 10px 10px 12px; border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
 .cmp-opt + .cmp-opt { border-top: 1px solid var(--border); border-radius: 0; }
 .cmp-opt-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
@@ -636,8 +640,10 @@ a { color: inherit; }
   .result-card { grid-template-columns: 1fr; }
   .result-open { justify-self: start; margin: 0 18px 18px; }
   .cmp-row { gap: 6px; }
-  .cmp-mode { order: 5; width: 100%; }
+  .cmp-row > .cmp-mode { order: 5; width: 100%; }
   .cmp-mode-btn { flex: 1; padding: 5px 6px; }
+  .cmp-think { padding: 0 9px; }
+  .cmp-think-label { display: none; }
 }
 
 

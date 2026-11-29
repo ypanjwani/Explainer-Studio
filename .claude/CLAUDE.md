@@ -83,12 +83,12 @@ Old saved explainers made with retired modes must still open: don't remove the v
 
 **The "What do you want to add to each section?" question is hidden for v1** (`EXTRAS_QUESTION = false` in `app/src/shell/app.ts`, Nov 5 2026): new prompts, new-topic follow-ups and edits send `extras: []` (None) and start at once; records already waiting on the question still show it. `extras.ts` stays.
 
-**v1 shows only Effort, Thinking and Page color** (`MORE_OPTIONS = false` in `app/src/shell/composer.ts`, Nov 5 2026). Level and How hands on are hidden and send their defaults (Level Auto, Balanced), not a remembered choice; their code stays.
+**v1 shows only Effort, Thinking and Page color** (`MORE_OPTIONS = false` in `app/src/shell/composer.ts`, Nov 5 2026). Level and How hands on are hidden and send their defaults (Level Auto, Balanced), not a remembered choice; their code stays. **Where they are (Nov 24 2026):** Effort and Page colours sit under Reader/Explorer in the mode menu (`dropdown` `footer`; the button reads `Explorer · High` when Effort isn't Medium), and Thinking is the 💡 **Think** button in the composer row (greyed on Reader). The old "Options" button is gone.
 
 - **Level:** Auto / Beginner / Intermediate / Advanced (Auto is cheapest).
 - **How hands on:** Mostly reading (cheapest) / Balanced / Hands on.
 - **Effort:** Low / Medium / High (Haiku effort).
-- **Thinking (Explorer only):** Off (default, cheaper) / On: Haiku thinks before planning and building each playground.
+- **Thinking (Explorer only):** On (default since Nov 24 2026, guests too) / Off (about 40% cheaper, faster): Haiku thinks before planning and building each playground. A browser that chose before keeps its choice (`planThinking` in localStorage).
 - **Page color:** light or dark (affects export).
 
 ## Feedback and preferences: removed (Nov 11 2026)
