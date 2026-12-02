@@ -26,6 +26,7 @@ import { LEVEL_CHOICES } from "../../../shared/menus";
 import { openSearchPanel, sectionText } from "./section";
 import { applyMode, isDark, loadMode, modeToggle, setRootMode } from "./mode";
 import { howLong, modeName } from "./modes";
+import { CANCELLED_REPLY, closeCard, endSteps, fixOldCancel, lockOf, newerVersion } from "./pending";
 import { currentStep, justUnlocked, lockedCard, reading } from "./progress";
 import { extrasQuestion, extrasSummary } from "./extras";
 import type { Extra } from "../../../shared/menus";
@@ -174,6 +175,8 @@ export class App {
       r.status = "error";
       putRecord(r);
     }
+    // A cancelled question used to be saved as an error.
+    for (const r of this.records) if (fixOldCancel(r)) putRecord(r);
     // A retry that finished while no tab watched it: delete what it replaced, or bring that back if it failed.
     for (const r of this.records.filter((r) => r.replaces && (r.status === "done" || r.status === "error"))) await this.settleRetry(r);
     this.route();
@@ -430,6 +433,8 @@ export class App {
       const composer = createComposer({ placeholder: "Follow up…", guest: this.asGuest(), onSubmit: (s) => this.submit(s, root) });
       this.dock = { root, composer, el: h("div.convo-dock", null, composer, h("p.dock-note", null, "Follow-ups continue this conversation: change the explainer above (a new version) or explain a related topic.")) };
     }
+    // Locked while a question waits for its answer; nothing can be sent while something runs (pending.ts).
+    this.dock.composer.setLock?.(lockOf(thread));
     const list = h("div.thread", null, ...thread.flatMap((r) => this.turn(r, thread)));
     // A guest with explainers left: a small, closable sign-in card under the finished explainer, in the thread (it
     // scrolls with the conversation and never shows on the explainer page itself).
@@ -458,7 +463,8 @@ export class App {
 
     // Under the prompt: ↻ Retry, Copy, ✏️ Edit. Retry and Edit only on the conversation's last message, once it has
     // finished or failed, so no later version is built on a page that goes away.
-    const canRedo = thread.at(-1) === rec && ((rec.status === "done" && !!rec.spec) || rec.status === "error");
+    // A cancelled message has only Edit.
+    const canRedo = thread.at(-1) === rec && !lockOf(thread) && ((rec.status === "done" && (!!rec.spec || !!rec.cancelled)) || rec.status === "error");
     if (this.promptBox?.recId === rec.id && !canRedo) this.promptBox = undefined;
     const open = this.promptBox?.recId === rec.id ? this.promptBox : undefined;
     const userMsg = h("div.msg.is-user", { "data-rec": rec.id, class: open?.kind === "edit" ? "is-editing" : undefined },
@@ -478,6 +484,8 @@ export class App {
 
     const body: HTMLElement[] = [];
     const base = rec.followUp ? thread.find((r) => r.id === rec.followUp!.baseId) : undefined;
+    for (const p of rec.picked ?? []) body.push(h("div.msg-picked", null, h("p", null, p.question), h("p", null, p.typed ? "You answered: " : "You chose: ", h("strong", null, p.answer))));
+    if (rec.cancelled) body.push(h("p.msg-text", { role: "status" }, CANCELLED_REPLY));
     if (rec.status === "picking" && rec.plan) body.push(...this.planView(rec));
     else if (rec.status === "picking") body.push(h("p.msg-text.is-muted", null, "Reading your message…"));
     if (rec.status === "asking") {
@@ -485,7 +493,7 @@ export class App {
     } else if (EXTRAS_QUESTION && isQuality(rec.request.quality) && rec.request.quality && rec.request.extras && rec.status !== "picking") {
       body.push(h("p.msg-choice", null, extrasSummary(rec.request.extras)));
     }
-    if (rec.followUp && !rec.answer && !(rec.status === "picking" && rec.plan?.kind === "cannot" && rec.plan.newTopic)) {
+    if (rec.followUp && !rec.answer && !rec.cancelled && !(rec.status === "picking" && rec.plan)) {
       const what = base?.spec ? `“${base.spec.title}”` : "the explainer above";
       body.push(h("p.msg-choice", null, rec.followUp.kind === "revise"
         ? `✏️ ${rec.version ? `Version ${rec.version}: revising ${what}` : `Revising version ${base?.version ?? 1}: ${what}`} (${modeName(rec.request.quality ?? "quality-plus") ?? "Interactive"})`
@@ -513,7 +521,7 @@ export class App {
     if (rec.status === "error") {
       body.push(...(Object.keys(rec.steps).length ? [lockedCard(rec, { failed: true }), stepsFold] : []),
         h("div.msg-error", { role: "alert" }, h("strong", null, "Something went wrong. "), rec.error ?? ""),
-        h("button.btn-pill", { type: "button", onclick: () => this.retryFailed(rec) }, "↻ Try again"));
+        ...(lockOf(thread) ? [] : [h("button.btn-pill", { type: "button", onclick: () => this.retryFailed(rec) }, "↻ Try again")]));
     }
     if (rec.status === "done" && !rec.spec && rec.answer) {
       body.push(h("div.msg-text.msg-answer", { html: mdToHtml(rec.answer) }));
@@ -666,7 +674,10 @@ export class App {
 
   /** option: the message is a picked option (acceptFixes), passed on to the plan step. */
   private async submit(s: ComposerSubmit, root?: string, option?: PlanOption) {
+    if (root && lockOf(this.threadOf(root))) return; // the box is locked too; this covers the buttons that send
     if (!(await this.ensureUser())) return;
+    // A refusal or new-topic card left open: the reader moved on, so its reason stays as a plain reply.
+    for (const r of root ? this.threadOf(root).filter((x) => x.status === "picking" && x.plan?.kind === "cannot") : []) await this.close(r);
     let request: GenerateRequest;
     let title: string;
     if (s.paper) {
@@ -835,7 +846,10 @@ export class App {
 
   /** A revise follow-up on a Reader or Explorer page: what it asks first (follow-ups v3, /api/followup/plan). */
   private matchFirst(rec: ExplainerRecord, option?: PlanOption) {
-    this.planFirst(rec, option);
+    // Try again after an answered question sends the answer again.
+    const last = rec.picked?.at(-1);
+    if (!option && last) this.planFirst(rec, last.option, last.extra);
+    else this.planFirst(rec, option);
   }
 
   /**
@@ -855,7 +869,8 @@ export class App {
     let r: PlanResponse | null = null;
     try {
       const history = this.historyOf(rec);
-      r = await planFollowUp({ text: rec.prompt.text, quality: rec.request.quality, followUp: f, ...(option ? { option } : {}), ...(extra ? { extra } : {}), ...(history.length ? { history } : {}), ...(rec.followUp?.baseId ? { baseId: rec.followUp.baseId } : {}) });
+      r = await planFollowUp({ text: rec.prompt.text, quality: rec.request.quality, followUp: f, ...(option ? { option } : {}), ...(extra ? { extra } : {}),
+        ...(rec.picked?.length ? { asked: rec.picked.map(({ option: _o, extra: _e, ...a }) => a) } : {}), ...(history.length ? { history } : {}), ...(rec.followUp?.baseId ? { baseId: rec.followUp.baseId } : {}) });
     } catch (e) {
       // No silent fallback to the old section pick: the reader sees why, and "Try again" asks again (retry → matchFirst).
       if (rec.status !== "picking") return; // cancelled meanwhile
@@ -912,14 +927,63 @@ export class App {
       // A different topic: offer a new explainer (a click, so a wrong guess never spends one of the day's explainers).
       const fresh = p.newTopic ? h("button.btn-pill", { type: "button", onclick: () => this.newFromPick(rec) }, "✨ New explainer about this") : null;
       return [h("p.msg-text", null, p.reason),
-        h("div.msg-choices", null, fresh, alt ? h("button.btn-pill", { type: "button", onclick: () => this.planFirst(rec, alt) }, alt.label) : null, cancel)];
+        h("div.msg-choices", null, fresh, alt ? h("button.btn-pill", { type: "button", onclick: () => { if (this.bringToLatest(rec)) this.planFirst(rec, alt); } }, alt.label) : null, cancel)];
     }
-    // A question: each option runs as it is; with words in "Add detail", the chosen option is planned again with them.
-    const detail = h("input.plan-detail", { type: "text", placeholder: "Add detail to your choice (optional)", maxlength: "300", "aria-label": "Add detail to your choice" });
-    const choose = (o: PlanOption) => this.planFirst(rec, o, detail.value.trim() || undefined);
+    // A question: pick an option (words in the box go with it), or answer in your own words.
+    const own = h("input.plan-detail", { type: "text", placeholder: "Something else? Type your answer…", maxlength: "1000", "aria-label": "Answer in your own words" });
+    const send = h("button.btn-pill", { type: "submit", disabled: true }, "Send") as HTMLButtonElement;
+    own.addEventListener("input", () => { send.disabled = !own.value.trim(); });
+    const choose = (o: PlanOption) => this.answerQuestion(rec, o, own.value.trim());
+    const form = h("form.plan-own", { onsubmit: (e: Event) => { e.preventDefault(); if (own.value.trim()) this.answerQuestion(rec, undefined, own.value.trim()); } }, own, send);
     return [h("p.msg-text", null, p.question.text),
       h("div.msg-choices", null, ...p.question.options.map((o) => h("button.btn-pill", { type: "button", onclick: () => choose(o) }, o.label)), cancel),
-      detail];
+      form];
+  }
+
+  /** The reader answered a question: an option (extra: words added to it), or their own words (no option). */
+  private answerQuestion(rec: ExplainerRecord, o: PlanOption | undefined, extra: string) {
+    if (rec.status !== "picking" || rec.plan?.kind !== "ask") return;
+    if (this.threadOf(this.rootOf(rec)).some((r) => r !== rec && (r.status === "generating" || (r.status === "picking" && !r.plan)))) {
+      toast("Something is still running here. Answer once it's ready.");
+      return;
+    }
+    const q = rec.plan.question;
+    if (!this.bringToLatest(rec)) return;
+    const option: PlanOption = o ?? { label: "Something else", sections: [], steps: [] };
+    rec.picked = [...(rec.picked ?? []), {
+      question: q.text, options: q.options.map((x) => x.label), answer: o ? [o.label, extra].filter(Boolean).join(": ") : extra,
+      ...(o ? {} : { typed: true as const }), option, ...(extra ? { extra } : {}),
+    }];
+    this.planFirst(rec, option, extra || undefined);
+  }
+
+  /**
+   * A revise message acted on after newer versions of its page were made (an old question answered late, an old failure
+   * tried again): it moves to the end of the conversation and changes the newest version, so no newer change is lost.
+   * False (and the message failed) when the newest page is too large to revise.
+   */
+  private bringToLatest(rec: ExplainerRecord): boolean {
+    const f = rec.followUp;
+    if (f?.kind !== "revise") return true;
+    const thread = this.threadOf(this.rootOf(rec));
+    const latest = newerVersion(rec, thread);
+    if (!latest) return true;
+    const next = buildFollowUp("revise", latest.spec!, []);
+    if (!next) { this.failFollowUp(rec, "The newest version of this page is too large to revise."); return false; }
+    rec.request = { ...rec.request, followUp: next };
+    rec.followUp = { ...f, baseId: latest.id };
+    rec.version = undefined;
+    rec.createdAt = Math.max(Date.now(), thread.at(-1)!.createdAt + 1);
+    return true;
+  }
+
+  /** Closes what `rec` was waiting for (pending.ts closeCard) and saves it. An Edit that ended there brings its page back. */
+  private async close(rec: ExplainerRecord) {
+    closeCard(rec);
+    rec.updatedAt = Date.now();
+    putRecord(rec);
+    this.refresh(rec.id);
+    if (rec.replaces) await this.settleRetry(rec);
   }
 
   /** Build the new version from this plan (FollowUp.plan). */
@@ -946,12 +1010,14 @@ export class App {
       const rev = r.status === "done" ? r.spec?.revision : undefined;
       const steps = (rev?.steps ?? []).map((x) => `${x.label} (${x.status}${x.why ? `: ${x.why}` : ""})`).join("; ");
       const what = r.answer ? `answered in the chat, nothing changed: "${r.answer.replace(/\s+/g, " ").trim()}"${r.offer ? ` Offered an explainer: "${r.offer}"` : ""}`
+        : r.cancelled ? "cancelled by the reader, nothing changed"
         : r.status === "error" ? "failed, nothing changed"
         : r.reverted ? `undone: back to version ${r.reverted}`
         : rev ? `made version ${r.version ?? 1}. Reply: "${(rev.reply ?? revisionText(rev)).replace(/\s+/g, " ").trim()}"${steps ? ` Steps: ${steps}` : ""}`
         : r.status === "done" && r.spec ? `made version ${r.version ?? 1}`
         : "not finished";
-      return `"${r.prompt.text}": ${what}`;
+      const asked = (r.picked ?? []).map((p) => ` (asked "${p.question}", the reader answered "${p.answer}")`).join("");
+      return `"${r.prompt.text}"${asked}: ${what}`;
     });
   }
 
@@ -1008,12 +1074,8 @@ export class App {
 
   private cancelPick(rec: ExplainerRecord) {
     if (rec.status !== "picking") return;
-    rec.plan = undefined;
-    rec.status = "error";
-    rec.error = "Cancelled: nothing on the page was changed. Type what you'd like to change, or press Try again.";
-    rec.updatedAt = Date.now();
-    putRecord(rec);
-    this.refresh(rec.id);
+    // No AI call: the run ended when it asked.
+    this.close(rec).then(() => this.dock?.composer.focusInput?.());
   }
 
   /** The answer to "What do you want to add to each section?": plan the explainer with it. */
@@ -1036,7 +1098,7 @@ export class App {
       return b;
     };
     const items: HTMLElement[] = [];
-    if (canRedo) {
+    if (canRedo && !rec.cancelled) {
       items.push(act(ICON.retry, rec.status === "error" ? "Try again" : "Retry: a fresh explainer on the same prompt", () => {
         if (rec.status === "error") { this.retryFailed(rec); return; } // nothing to lose: run it again in place
         this.openPromptBox(rec, "retry");
@@ -1086,7 +1148,7 @@ export class App {
         else if (e.key === "Escape") close();
       });
       el = h("div.add-form.prompt-edit", null, input,
-        h("p.dock-note", null, (rec.status === "error" ? "Runs again with your edited prompt" : "Builds a fresh explainer from your edited prompt and replaces this one (the old one can't be recovered)")
+        h("p.dock-note", null, (rec.status === "error" || rec.cancelled ? "Runs again with your edited prompt" : "Builds a fresh explainer from your edited prompt and replaces this one (the old one can't be recovered)")
           + (rec.request.followUp?.kind === "revise" ? ", in this page's own mode." : ", using the mode and options selected below.")),
         h("div.msg-choices", null, send, h("button.btn-pill", { type: "button", onclick: close }, "Cancel")));
       queueMicrotask(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); });
@@ -1107,7 +1169,10 @@ export class App {
 
   /** ✏️ Edit: the same request with the edited prompt. A failed message runs again in place; a finished one is replaced like Retry. */
   private editPrompt(rec: ExplainerRecord, text: string) {
-    if (rec.status === "error") {
+    if (rec.status === "error" || rec.cancelled) {
+      rec.cancelled = undefined;
+      rec.picked = undefined; // answers to questions about the old text
+      if (!this.bringToLatest(rec)) return;
       const { request, ask } = this.editedRequest(rec.request, text);
       rec.prompt = { ...rec.prompt, text };
       rec.request = request;
@@ -1120,6 +1185,7 @@ export class App {
 
   /** ↻ Retry / Try again on a failed message: runs again in place, with the composer's current mode and options. */
   private retryFailed(rec: ExplainerRecord) {
+    if (!this.bringToLatest(rec)) return;
     const { request, ask } = this.withCurrentOptions(rec.request);
     rec.request = request;
     this.rerun(rec, ask);
@@ -1196,6 +1262,7 @@ export class App {
       prompt: { ...old.prompt, ...(text !== undefined ? { text } : {}) }, request,
       status: ask ? "asking" : "generating", steps: {}, progress: { visited: [], answers: {} }, chat: [],
       ...(old.thread ? { thread: old.thread } : {}), ...(old.followUp ? { followUp: old.followUp } : {}), ...(old.version ? { version: old.version } : {}),
+      ...(text === undefined && old.picked ? { picked: old.picked } : {}),
       replaces: old.id,
     };
     this.records.unshift(rec);
@@ -1260,6 +1327,8 @@ export class App {
   private async run(rec: ExplainerRecord) {
     const ctrl = new AbortController();
     this.running.set(rec.id, ctrl);
+    // Only this run's own entry: a question answered at once may already have started the next run.
+    const ended = () => { if (this.running.get(rec.id) === ctrl) this.running.delete(rec.id); };
     try {
       // The server saves this generation into the record, so the record must be on the server first.
       await flushRecord(rec.id).catch(() => undefined);
@@ -1308,18 +1377,23 @@ export class App {
           rec.status = "error";
           rec.error = e.message;
         }
+        // Ended in an answer, a question or a card: no step is left marked running.
+        if (e.type === "error" && rec.status !== "error") rec.steps = endSteps(rec.steps);
         rec.updatedAt = Date.now();
         // Progress stays local (the server records it itself); the result is saved to the account.
         putRecord(rec, { remote: e.type !== "step" });
         this.refresh(rec.id);
+        // The box just locked: the whole question must be on screen, not behind it.
+        const open = this.records.find((r) => r.id === this.currentId());
+        if (rec.plan?.kind === "ask" && open && this.parts()[2] !== "x" && this.rootOf(open) === this.rootOf(rec)) this.view.scrollTo({ top: this.view.scrollHeight });
       }, ctrl.signal, rec.id, { baseId: rec.followUp?.kind === "revise" ? rec.followUp.baseId : undefined, replaces: rec.replaces });
-      this.running.delete(rec.id);
+      ended();
       if (rec.replaces) await this.settleRetry(rec);
     } catch (e) {
       if ((e as Error).name === "AbortError") return;
       if (e instanceof ConnectionLost) {
         // The server carries on; follow the record there instead.
-        this.running.delete(rec.id);
+        ended();
         this.pollGenerating();
         return;
       }
@@ -1327,10 +1401,10 @@ export class App {
       rec.error = e instanceof Error ? e.message : String(e);
       putRecord(rec);
       this.refresh(rec.id);
-      this.running.delete(rec.id);
+      ended();
       if (rec.replaces) await this.settleRetry(rec);
     } finally {
-      this.running.delete(rec.id);
+      ended();
       refreshAllowance().then(() => { this.drawSidebar(); this.afterGuestRun(rec.id); });
     }
     // When done, the conversation shows the result card; the reader opens the explainer from it.

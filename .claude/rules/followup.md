@@ -255,6 +255,22 @@ Design: `.claude/followup-v3-plan.md`. A typed revise follow-up on a `playground
 - **App** (`app.ts` `beginFollowUp` / `matchFirst` / `planFirst` / `planView` / `newFromPick` / `runSteps` / `historyOf` / `revert` / `undoVersion`; status `picking`, `rec.plan`): **no router (removed Nov 13 2026; it was `POST /api/route`, `ROUTE_SYSTEM`)**. Every message under a Reader or Explorer page goes straight to the plan step; a new paper, or a page made with a retired mode, is a new explainer. Shown: question with options + "Add detail", the plan card, `cannot` with its alternative, a new topic (`cannot` + `newTopic`) with a "✨ New explainer about this" button (`newFromPick`: the composer's mode and options, never automatic, so a wrong guess spends no explainer), answers and checked replies in the thread (`rec.answer`), Undo (`rec.reverted`, no AI call, not counted).
 - **Tests:** `test_understand.py`, `test_section_editor.py`, `test_steps.py`, `test_page_index.py` (data in `tests/followup_v3_data.py`). **Eval:** `server/evals/followup_plan_eval.py` (+ `followup_plan_extra_cases.json`; the part isn't scored). **Live:** `followup-live.mjs`.
 
+## A question locks the box; a cancel is a reply (Dec 1 2026)
+
+Code: `app/src/shell/pending.ts` (pure; `tests/pending.test.ts`), used by `app.ts` and `composer.ts` (`setLock`).
+- **Lock** (`lockOf`, from the saved records, so it survives a reload): an open question or plan card locks the whole box
+  (draft kept); while anything runs the reader can type but not send (two messages sent together would start from the same
+  page). `cannot` / new-topic cards leave it open; sending a message closes them and keeps their reason as a reply.
+- **Cancel** (`closeCard`): `done` + `cancelled` with a fixed reply, no AI call (the run ended when it asked). Only ✏️ Edit
+  under it, run in place. Old cancels saved as errors are turned into these on load (`fixOldCancel`).
+- **Answer**: an option, or "Something else" in the reader's own words. Kept in `rec.picked` (shown as "You chose"), sent as
+  `asked` to the plan step → `v5.asked` → `agent.reader_said`, so the agent knows what it asked; Try again resends it.
+  A typed answer is read by Jev (`wants_change` with `chose`); a picked option is always a change.
+- **Never an old page** (`newerVersion`, `bringToLatest`): an old question answered late, or an old failure tried again,
+  moves to the end of the conversation and changes the newest version of its page.
+- A run that ends in an answer, question or card leaves no step `running` (`endSteps`, `history._apply_generation`).
+- The server's record schema accepts status `picking` (it answered 422 before, so an open question never saved).
+
 ## Where the code lives
 
 - **Entry:** `server/explainer/followup.py` (validating `FollowUp`); `modes/followup/entry.py` (`POST /api/followup/plan`); API routes in `routes/ai.py`.

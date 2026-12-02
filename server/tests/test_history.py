@@ -67,6 +67,17 @@ def test_history_validation(client, change, field):
     assert r.status_code == 422 and field in r.get_json()["fields"]
 
 
+def test_an_open_question_and_a_cancelled_one_are_saved(client):
+    """"picking" was refused until Dec 2026, so a question waiting for its answer never saved ("Couldn't save to your account")."""
+    a = signup(client)
+    plan = {"kind": "ask", "question": {"text": "Which?", "options": []}}
+    assert client.put("/api/explainers/rec1", json=record(status="picking", plan=plan), headers=a).status_code == 200
+    assert client.get("/api/explainers/rec1", headers=a).get_json()["plan"] == plan
+    assert client.put("/api/explainers/rec1", json=record(status="done", cancelled=True), headers=a).status_code == 200
+    got = client.get("/api/explainers/rec1", headers=a).get_json()
+    assert got["status"] == "done" and got["cancelled"] is True and "plan" not in got
+
+
 def test_history_edge_cases(client):
     a = signup(client)
     r = client.put("/api/explainers/rec1", json=record("rec2"), headers=a)

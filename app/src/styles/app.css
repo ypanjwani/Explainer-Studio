@@ -196,6 +196,9 @@ a { color: inherit; }
 .cmp-file-x { border: 0; background: var(--surface); width: 24px; height: 24px; border-radius: 50%; cursor: pointer; color: var(--muted); flex: none; }
 .cmp-error { color: var(--bad); font-size: 0.86rem; padding: 8px 18px 0; }
 .cmp-error:empty { display: none; }
+/* Under a conversation's composer: why it is locked (pending.ts LOCK_NOTE). */
+.cmp-note { margin: 0; padding: 8px 18px 0; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
+.cmp-note:empty { display: none; }
 
 .cmp-mode { display: inline-flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--surface-2); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .cmp-mode::-webkit-scrollbar { display: none; }
@@ -322,6 +325,12 @@ a { color: inherit; }
 .msg-plan li.is-unsure label { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; }
 .msg-plan li.is-unsure input { margin-top: 0.3em; flex: none; }
 .plan-detail { width: 100%; max-width: 420px; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 0.9rem; }
+.plan-own { display: flex; gap: 8px; align-items: center; width: 100%; max-width: 520px; }
+.plan-own .plan-detail { flex: 1 1 0; width: auto; max-width: none; min-width: 0; }
+.plan-own .btn-pill:disabled { opacity: 0.45; cursor: default; }
+.msg-picked { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--border-strong); color: var(--text-2); font-size: 0.92rem; line-height: 1.5; overflow-wrap: anywhere; }
+.msg-picked p { margin: 0; }
+.composer.is-locked .cmp-input, .composer.is-locked .cmp-icon { opacity: 0.55; cursor: not-allowed; }
 .msg-answer p { margin: 0 0 0.6em; }
 .msg-answer p:last-child { margin-bottom: 0; }
 /* Follow-ups v4: one chip per change under the reply; a chip on a section opens the explainer there. */

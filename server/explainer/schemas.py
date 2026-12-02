@@ -108,7 +108,7 @@ class Record(BaseModel):
     title: str = Field(max_length=200)
     createdAt: int = Field(ge=0, le=10**14)
     updatedAt: int = Field(ge=0, le=10**14)
-    status: Literal["deciding", "asking", "generating", "done", "error"]
+    status: Literal["deciding", "asking", "picking", "generating", "done", "error"]
     prompt: dict[str, Any]
     request: dict[str, Any]
     steps: dict[str, Any]

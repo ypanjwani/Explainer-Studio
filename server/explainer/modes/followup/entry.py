@@ -17,6 +17,7 @@ from . import page_index as pidx
 from .shared import HISTORY_CHARS, MAX_HISTORY, MAX_INTENTS, MAX_STEPS, _clip
 
 SOURCE_CHARS = 20_000
+MAX_ASKED = 3  # of the questions one follow-up got
 RECORD_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # schemas.RECORD_ID (a record id from the browser)
 
 
@@ -31,7 +32,7 @@ def _v5_on() -> bool:
 
 
 def parse_plan_request(body: Any) -> dict | str:
-    """POST /api/followup/plan: {text, quality, followUp, option?, extra?, history?, baseId?}. Reuses the pick request's
+    """POST /api/followup/plan: {text, quality, followUp, option?, extra?, asked?, history?, baseId?}. Reuses the pick request's
     checks. baseId: the record the follow-up is under (follow-ups v5 finds its version in the store)."""
     from .cards import parse_pick_request
     req = parse_pick_request(body)
@@ -45,6 +46,14 @@ def parse_plan_request(body: Any) -> dict | str:
                          "steps": opt["steps"][:MAX_STEPS] if isinstance(opt.get("steps"), list) else []}
     extra = body.get("extra")
     req["extra"] = _clip(extra, 1000) if isinstance(extra, str) else ""
+    asked = body.get("asked")
+    if isinstance(asked, list):  # this message's earlier questions with the reader's answers (AskedTurn)
+        turns = [{"question": _clip(a["question"], 600), "answer": _clip(a["answer"], 1300),
+                  "options": [_clip(o, 200) for o in (a.get("options") if isinstance(a.get("options"), list) else [])[:4] if isinstance(o, str)],
+                  **({"typed": True} if a.get("typed") is True else {})}
+                 for a in asked[-MAX_ASKED:] if isinstance(a, dict) and isinstance(a.get("question"), str) and isinstance(a.get("answer"), str)]
+        if turns:
+            req["asked"] = turns
     hist = body.get("history")
     req["history"] = [_clip(h, HISTORY_CHARS) for h in hist[-MAX_HISTORY:] if isinstance(h, str)] if isinstance(hist, list) else []  # shaped by history_text
     base_id = body.get("baseId")

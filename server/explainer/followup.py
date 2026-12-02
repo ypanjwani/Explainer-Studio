@@ -100,7 +100,7 @@ def parse_plan(p: Any) -> dict | None:
         if v5.get("intent") in ("answer", "change"):  # Jev's call in the plan step (v5/intent.py)
             out5["intent"] = v5["intent"]
         # conversation: shared.history_text (HISTORY_TOTAL 24000 + its header); earlier: one whole turn (EARLIER_ANSWER_CHARS).
-        for k, n in (("brief", 2000), ("conversation", 26000), ("chose", 200), ("extra", 300)):
+        for k, n in (("brief", 2000), ("conversation", 26000), ("chose", 200), ("asked", 8000), ("extra", 1000)):
             if _str(v5.get(k)).strip():
                 out5[k] = js_slice(_str(v5[k]).strip(), 0, n)
         if isinstance(v5.get("base"), int) and not isinstance(v5["base"], bool) and v5["base"] >= 1:

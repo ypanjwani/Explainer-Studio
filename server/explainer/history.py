@@ -102,6 +102,9 @@ def _apply_generation(data: dict, gen: Generation) -> dict:
         out.pop("error", None)
     elif gen.status == "error":
         out.update(status="error", error=gen.error or "Generation failed.")
+    if gen.status == "error" and out["status"] != "error":
+        # It ended in an answer, a question or a card, not a failure: no step is left marked running.
+        out["steps"] = {k: {**v, "status": "done"} if v.get("status") == "running" else v for k, v in out["steps"].items()}
     return out
 
 

@@ -8,6 +8,7 @@ import type { ExtractedPaper } from "../pdf";
 import { h } from "../render/dom";
 import { isDark } from "./mode";
 import { DEFAULT_MODE, MODES, modeInfo } from "./modes";
+import { LOCK_NOTE, type Lock } from "./pending";
 
 /** Level and How hands-on in the mode menu. Hidden for v1 (only Effort and Page colours there, plus the Think button); the code stays. */
 const MORE_OPTIONS = false;
@@ -28,7 +29,7 @@ export interface ComposerSubmit {
 /** The composer's current choices (mode and options), without the prompt. */
 export type ComposerChoices = Omit<ComposerSubmit, "text" | "paper">;
 /** The composer element: `fill` puts text in the box, `choices` reads the current mode and options (✏️ Edit uses them). */
-export type ComposerEl = HTMLElement & { fill?: (t: string) => void; choices?: () => ComposerChoices };
+export type ComposerEl = HTMLElement & { fill?: (t: string) => void; choices?: () => ComposerChoices; setLock?: (l: Lock) => void; focusInput?: () => void };
 
 /** A browser-remembered choice from a fixed list (first option is the default). */
 function stored<T extends string>(key: string, options: readonly T[], fallback: T) {
@@ -153,6 +154,7 @@ function dropdown<T extends string>(o: {
 export function createComposer(opts: { placeholder: string; autofocus?: boolean; guest?: boolean; onSubmit(s: ComposerSubmit): void }): HTMLElement {
   let paper: ComposerSubmit["paper"];
   let reading = false;
+  let lock: Lock = ""; // pending.ts: a question waits for an answer, or something is running
 
   const textarea = h("textarea.cmp-input", { rows: 1, placeholder: opts.placeholder, "aria-label": "Describe a concept or add a note", maxlength: LIMITS.conceptChars });
   const file = h("input", { type: "file", accept: "application/pdf,.pdf", hidden: true });
@@ -164,8 +166,10 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
   const error = h("div.cmp-error", { role: "alert" });
 
   const sync = () => {
-    send.disabled = reading || (!paper && textarea.value.trim().length < 3);
-    textarea.placeholder = paper ? "Anything to focus on? (optional)" : opts.placeholder;
+    send.disabled = !!lock || reading || (!paper && textarea.value.trim().length < 3);
+    textarea.disabled = lock === "question";
+    attach.disabled = lock === "question";
+    textarea.placeholder = lock === "question" ? "Choose an option above or press Cancel" : paper ? "Anything to focus on? (optional)" : opts.placeholder;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
     textarea.style.overflowY = textarea.scrollHeight > 220 ? "auto" : "hidden";
@@ -181,7 +185,7 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
   }
 
   async function takeFile(f: File | undefined) {
-    if (!f) return;
+    if (!f || lock === "question") return;
     error.textContent = "";
     reading = true;
     paper = undefined;
@@ -285,6 +289,11 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
       : thinkOn ? "Thinking on: plans and builds interactive parts more carefully (slower, about 40% more cost). Click to turn off."
       : "Thinking off: cheaper and faster. Click to think before building interactive parts.";
   }
+  // Under the box: why it is locked (pending.ts), else nothing.
+  const noteEl = h("p.cmp-note", { role: "status" });
+  function drawNote() {
+    noteEl.textContent = LOCK_NOTE[lock];
+  }
   function choices(): ComposerChoices {
     return { quality: mode.value(), effort: effort.value(), interactivity: handsValue(), level: levelValue(),
       planThinking: isChartLab() && thinkOn, colorMode: colors.value() };
@@ -305,10 +314,19 @@ export function createComposer(opts: { placeholder: string; autofocus?: boolean;
   form.addEventListener("dragleave", () => form.classList.remove("is-drag"));
   form.addEventListener("drop", (e) => { e.preventDefault(); form.classList.remove("is-drag"); takeFile(e.dataTransfer?.files[0]); });
 
-  const wrap = h("div.cmp-wrap", null, form, error);
+  const wrap = h("div.cmp-wrap", null, form, noteEl, error);
   /** Let suggestion chips fill the box. */
   (wrap as ComposerEl).fill = (t: string) => { textarea.value = t; sync(); textarea.focus(); };
   (wrap as ComposerEl).choices = choices;
+  (wrap as ComposerEl).focusInput = () => textarea.focus();
+  // What's typed stays in the box while it is locked.
+  (wrap as ComposerEl).setLock = (l: Lock) => {
+    if (l === lock) return;
+    lock = l;
+    form.classList.toggle("is-locked", lock === "question");
+    sync();
+    drawNote();
+  };
   queueMicrotask(() => { sync(); if (opts.autofocus) textarea.focus(); });
   return wrap;
 }

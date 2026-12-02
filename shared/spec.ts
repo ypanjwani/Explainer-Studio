@@ -734,13 +734,15 @@ export interface SectionIntent { section: string; intent: string; quote: string;
 /** v5 (FOLLOWUP_V5=1): the one agent (agent, with the conversation, the option the reader chose and words they added, and the
  * answer they got just before; intent: Jev's call on whether the message asks for a change). brief/base/refs: plans made
  * before the agent (older records). */
-export interface FollowUpPlanV5 { agent?: true; intent?: "answer" | "change"; conversation?: string; chose?: string; extra?: string; earlier?: string; brief?: string; base?: number; refs?: number[] }
+export interface FollowUpPlanV5 { agent?: true; intent?: "answer" | "change"; conversation?: string; chose?: string; asked?: string; extra?: string; earlier?: string; brief?: string; base?: number; refs?: number[] }
 export interface FollowUpPlan { sections: SectionIntent[]; steps: PlanStep[]; v4?: { brief: string; earlier?: string }; v5?: FollowUpPlanV5 }
 export interface PlanOption { label: string; sections: SectionIntent[]; steps: PlanStep[] }
-/** POST /api/followup/plan. option + extra: the reader picked an option of an earlier question (and added words to it).
+/** A question a follow-up got and the reader's answer (typed: in their own words, not one of the options). */
+export interface AskedTurn { question: string; options: string[]; answer: string; typed?: true }
+/** POST /api/followup/plan. asked: this message's earlier questions with their answers, oldest first. option + extra: the reader picked an option of an earlier question (and added words to it).
  * history: the conversation's earlier prompts, each with what it did, oldest first. */
 /** baseId: the record the follow-up is under (follow-ups v5 find its version in the server's version store). */
-export interface PlanRequest { text: string; quality: Quality; followUp: Extract<FollowUp, { kind: "revise" }>; option?: PlanOption; extra?: string; history?: string[]; baseId?: string }
+export interface PlanRequest { text: string; quality: Quality; followUp: Extract<FollowUp, { kind: "revise" }>; option?: PlanOption; extra?: string; asked?: AskedTurn[]; history?: string[]; baseId?: string }
 export type PlanResponse =
   | { kind: "change"; sections: SectionIntent[]; steps: PlanStep[]; summary: string[]; confirm: boolean; fixes?: string[]; v4?: { brief: string; earlier?: string }; v5?: FollowUpPlanV5; usd: number }
   | { kind: "ask"; question: { text: string; options: PlanOption[] }; usd: number }

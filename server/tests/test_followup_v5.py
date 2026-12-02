@@ -140,6 +140,30 @@ def test_the_plan_step_is_code_only():
     assert talk.handle(None, {"text": "what is S1?"})["usd"] == 0.0
 
 
+def test_the_question_and_its_answer_reach_the_agent(db, monkeypatch):
+    """Each run starts fresh: without the question, a picked option means nothing to the agent that asked it."""
+    monkeypatch.setattr(talk, "wants_change", lambda *a, **k: pytest.fail("a picked option needs no Jev call"))
+    turn = {"question": "Which part?", "options": ["The chart", "The text"], "answer": "The text"}
+    req = entry.parse_plan_request({"text": "make it simpler", "quality": "playground", "followUp": {**FOLLOW, "design": SAMPLE["design"]},
+                                    "option": {"label": "The text"}, "asked": [turn, "junk", {"question": 3, "answer": "x"}]})
+    assert req["asked"] == [turn]
+    v5 = talk.plan(req["text"], req["option"], jev_key="k", asked=req["asked"])["v5"]
+    assert v5["intent"] == "change"
+    kept = parse_plan({"sections": [], "steps": [], "v5": v5})["v5"]
+    said = agent.reader_said("make it simpler", kept)
+    assert "make it simpler" in said and "Which part?" in said and "The chart | The text" in said and 'They chose: "The text"' in said
+
+
+def test_an_answer_in_the_readers_own_words(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(talk, "wants_change", lambda key, text, previous, usage, chose="": seen.update(chose=chose))
+    own = "only the second chart, " + "x" * 600
+    v5 = talk.plan("make it simpler", {"label": "Something else"}, own, jev_key="k",
+                   asked=[{"question": "Which part?", "options": ["A", "B"], "answer": own, "typed": True}])["v5"]
+    assert seen["chose"] == own and "chose" not in v5 and "intent" not in v5  # Jev couldn't tell: the agent decides
+    assert own in agent.reader_said("make it simpler", parse_plan({"sections": [], "steps": [], "v5": v5})["v5"])
+
+
 def test_the_plan_route_picks_v5_by_default(monkeypatch):
     seen = {}
     monkeypatch.setattr(talk, "handle", lambda client, req, db, user_id, jev_key=None: seen.update(db=db, user=user_id) or {"kind": "revert", "usd": 0})
@@ -523,6 +547,14 @@ def test_a_new_topic_is_stored_as_a_picking_record():
     out = history._apply_generation({"updatedAt": 0}, gen)
     assert out["status"] == "picking"
     assert out["plan"] == {"kind": "cannot", "reason": "That's another topic.", "alternative": None, "newTopic": True}
+
+
+@pytest.mark.parametrize("error,status", [('? {"text": "t", "question": {"text": "Which?", "options": ["a", "b"]}}', "picking"), ("✓ All right.", "done"), ("Broke.", "error")])
+def test_a_run_that_ends_in_a_question_or_answer_leaves_no_step_running(error, status):
+    gen = SimpleNamespace(status="error", error=error, steps={"plan": {"status": "running", "at": 1}}, updated_at=1, spec=None, usage=None, meta={})
+    out = history._apply_generation({"updatedAt": 0}, gen)
+    assert out["status"] == status and out["steps"]["plan"] == {"status": "running" if status == "error" else "done", "at": 1}
+    assert gen.steps["plan"]["status"] == "running"  # the row's own copy isn't changed
 
 
 def test_answers_still_start_past_the_days_explainers():

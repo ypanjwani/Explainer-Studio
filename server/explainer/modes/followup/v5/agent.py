@@ -134,6 +134,8 @@ def main_text(client: Any, page: Page, usage: UsageLog) -> str:
 
 def reader_said(request: str, v5: dict) -> str:
     said = f"The reader's new message: {request}"
+    if v5.get("asked"):  # the questions and the answers, whole (talk.asked_text)
+        return f"{said}\n\nAbout this message:\n{v5['asked']}\nDon't ask the same thing again."
     if v5.get("chose"):
         said += f'\n\nThey were asked what they meant and chose: "{v5["chose"]}".'
     if v5.get("extra"):

@@ -8,7 +8,7 @@
 // Before accounts existed, history lived only in the browser ("explainer-studio" database);
 // legacyRecords()/importLegacy() move it into the account once.
 
-import type { ExplainerSpec, FollowUpPlan, GenerateRequest, PlanOption, ProgressStep, SectionResponse, StepPreview, Usage } from "../../../shared/spec";
+import type { AskedTurn, ExplainerSpec, FollowUpPlan, GenerateRequest, PlanOption, ProgressStep, SectionResponse, StepPreview, Usage } from "../../../shared/spec";
 
 export interface StepState { status: "running" | "done"; detail?: string; at?: number; preview?: StepPreview }
 
@@ -44,6 +44,11 @@ export interface ExplainerRecord {
   plan?: PlanState;
   /** Follow-ups v3: a reply in the thread ("done" with no spec, not a new version): an answer to a question, or "checked, nothing needed changing". */
   answer?: string;
+  /** "done" with no spec: the reader cancelled the question this message got. Nothing was changed. */
+  cancelled?: boolean;
+  /** The questions this message got and the reader's answers, oldest first (shown, and sent with the plan call). option,
+   * extra: what the last answer was sent as, so Try again sends it again. */
+  picked?: (AskedTurn & { option: PlanOption; extra?: string })[];
   /** Follow-ups v5: the answer lists fixes the agent would make (OFFER_PREFIX): shown with a "Yes, make these fixes" button. */
   offersFix?: boolean;
   /** First message (ANSWER_PREFIX): a brief the answer offers to build, shown as a "Make an explainer about this" button. */
