@@ -18,7 +18,12 @@ const raw = await new Promise((resolve) => {
   process.stdin.on("data", (c) => (s += c));
   process.stdin.on("end", () => resolve(s));
 });
-const done = (o) => { console.log(JSON.stringify(o)); process.exit(0); };
+// Exit only once stdout has taken everything: on Linux a pipe is written asynchronously, so exiting at once cut the
+// frames off after the first ~64 KB (Render: "Unterminated string"). Await it: nothing after it runs.
+const done = (o) => {
+  process.stdout.write(JSON.stringify(o) + "\n", () => process.exit(0));
+  return new Promise(() => {});
+};
 let input = { html: raw };
 if (raw.trimStart().startsWith("{")) {
   try {
@@ -34,7 +39,7 @@ let chromium;
 try {
   ({ chromium } = await import("playwright"));
 } catch (e) {
-  done({ error: `playwright could not be loaded: ${String(e?.message || e).slice(0, 200)}` });
+  await done({ error: `playwright could not be loaded: ${String(e?.message || e).slice(0, 200)}` });
 }
 
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
@@ -125,7 +130,7 @@ let browser;
 try {
   browser = await chromium.launch();
 } catch (e) {
-  done({ error: `the browser could not start: ${String(e?.message || e).slice(0, 200)}` });
+  await done({ error: `the browser could not start: ${String(e?.message || e).slice(0, 200)}` });
 }
 const errors = [...setupErrors];
 const frames = [];
@@ -183,4 +188,4 @@ try {
 } finally {
   await browser.close().catch(() => {});
 }
-done({ frames, errors });
+await done({ frames, errors });
